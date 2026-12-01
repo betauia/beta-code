@@ -7,14 +7,22 @@ const { refreshMs = 5000 } = Astro.props;
 ---
 
 <div style="width:100%;max-width:1100px" id="score-graph-wrapper" data-refresh-ms={refreshMs}>
-  <canvas id="scoreChart"></canvas>
+  <canvas id="scoreChart" role="img" aria-label="Line chart of each player's points over time. The standings table below has the same ranking.">
+    Each player's points over time. See the standings table below.
+  </canvas>
 </div>
 
 <script>
   import Chart from "chart.js/auto";
   import "chartjs-adapter-luxon";
 
-  document.addEventListener("DOMContentLoaded", () => {
+  // Module scripts can run after DOMContentLoaded has already fired: start right away in that case.
+  function onReady(fn: () => void) {
+    if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", fn);
+    else fn();
+  }
+
+  onReady(() => {
   const wrapper = document.getElementById("score-graph-wrapper");
   const refreshMs = Number(wrapper?.dataset.refreshMs ?? 5000);
 
@@ -58,12 +66,17 @@ const { refreshMs = 5000 } = Astro.props;
       series[u] = [{ x: effectiveStart, y: 0 }];
     }
 
+    // Solves outside the window (e.g. testing before the start) would be off-axis: pin them to its edges.
+    const startMs = new Date(effectiveStart).getTime();
+    const endMs = new Date(effectiveEnd).getTime();
+    const clampTime = (t) => new Date(Math.min(Math.max(new Date(t).getTime(), startMs), endMs)).toISOString();
+
     for (const c of sorted) {
       const u = c.username;
       if (!(u in total)) continue; // ignore unknown users
       const pts = pointsById[String(c.task_id)] ?? 0;
       total[u] += pts;
-      series[u].push({ x: c.completed_at, y: total[u] });
+      series[u].push({ x: clampTime(c.completed_at), y: total[u] });
     }
 
     // Ensure each line reaches the end time (flat line to end)
@@ -87,7 +100,8 @@ const { refreshMs = 5000 } = Astro.props;
       responsive: true,
       parsing: true,
       animation: {
-        duration: 300, // small “tick” animation on updates
+        // small "tick" animation on updates, off for people who asked their system for less motion
+        duration: matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 300,
       },
       plugins: {
         legend: {
@@ -128,6 +142,7 @@ const { refreshMs = 5000 } = Astro.props;
         },
         y: {
           beginAtZero: true,
+          grace: "5%", // keep the leader's line off the top edge
           title: { display: true, text: "" },
         },
       },
@@ -153,15 +168,17 @@ const { refreshMs = 5000 } = Astro.props;
       data: series[player] ?? [{ x: competitionStart, y: 0 }, { x: competitionEnd, y: 0 }],
       borderColor: colorFor(player),
       backgroundColor: colorFor(player),
-      stepped: false,     // ✅ key: “solve jumps” like picoCTF/HTB
-      tension: 0.05,
+      stepped: true,      // flat until a solve, then a jump (picoCTF/HTB style)
       fill: false,
     }));
 
-    chart.update();
+    // Animate only the first draw; later refreshes redraw in place instead of re-growing from 0.
+    chart.update(chart.$drawn ? "none" : undefined);
+    chart.$drawn = true;
   }
 
   async function fetchAndUpdate() {
+    if (document.visibilityState !== "visible") return; // no polling from background tabs
     const res = await fetch("/api/completions", { cache: "no-store" });
     if (!res.ok) return;
     const payload = await res.json();
@@ -177,5 +194,5 @@ const { refreshMs = 5000 } = Astro.props;
     // cleanup if page navigates (Astro view transitions / SPA-style nav)
     window.addEventListener("beforeunload", () => clearInterval(timer));
   })();
-  }); // end DOMContentLoaded
+  }); // end onReady
 </script>

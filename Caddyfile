@@ -1,0 +1,9 @@
+# HTTPS reverse proxy for production (https://caddyserver.com).
+# Run:  SITE_ADDRESS=beta.example.com caddy run --config Caddyfile
+# With a real domain Caddy gets and renews a certificate by itself.
+# Caddy also sets X-Forwarded-For to the real client IP, which the rate limits rely on,
+# so keep the app bound to 127.0.0.1 (npm run prod does) and expose only Caddy.
+{$SITE_ADDRESS:localhost} {
+	encode gzip
+	reverse_proxy 127.0.0.1:4321
+}

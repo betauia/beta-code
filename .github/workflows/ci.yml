@@ -1,0 +1,64 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: beta_code
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 3s --health-retries 10
+      redis:
+        image: redis:7
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping" --health-interval 5s --health-timeout 3s --health-retries 10
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - name: Type check
+        run: npx tsc --noEmit -p .
+      - name: Build
+        run: npm run build
+      - name: Tests (throwaway database, see vitest.config.ts)
+        run: npx vitest run
+      - name: Dependency audit (informational: some findings need a major Astro upgrade)
+        run: npm audit --omit=dev --audit-level=high
+        continue-on-error: true
+
+  images:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the web, judge and sandbox images
+        run: |
+          docker build -f deploy/Dockerfile.web -t beta-web .
+          docker build -f deploy/Dockerfile.runner -t beta-runner .
+          docker build -t cpp-sandbox:latest sandbox
+      - name: Scan images for known vulnerabilities (informational)
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          scan-type: image
+          image-ref: cpp-sandbox:latest
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "0"
+      - name: Sandbox smoke test (compile, run, no network, memory cap)
+        run: node runner/sandbox-check.js

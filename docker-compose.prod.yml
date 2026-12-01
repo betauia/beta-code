@@ -1,0 +1,181 @@
+# Production stack, built from three ROLES that you can put on any number of servers:
+#
+#   data   Postgres, Redis, hourly backups            (exactly one copy)
+#   web    the website                                (one or more copies)
+#   judge  runs players' code in sandbox containers   (one or more copies)
+#   https  optional Caddy: HTTPS and load balancer in front of the web copies
+#
+# On every server, COMPOSE_PROFILES in .env.prod chooses which roles run there. One server: data,web,judge.
+# See DEPLOYMENT.md for single-server, multi-server and redundant setups. Quick start (one server):
+#   ./deploy/init.sh                 # writes .env.prod with fresh secrets
+#   docker compose -f docker-compose.prod.yml --env-file .env.prod --profile build-only build
+#   docker compose -f docker-compose.prod.yml --env-file .env.prod up -d
+name: beta-code-prod
+
+services:
+  # ------------------------------------------------------------------ data
+  postgres:
+    image: postgres:16
+    profiles: ["data"]
+    restart: unless-stopped
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-}
+      POSTGRES_DB: beta_code
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    # Reachable from other servers only when DATA_BIND is set to this server's private address.
+    ports:
+      - "${DATA_BIND:-127.0.0.1}:${POSTGRES_PORT:-5432}:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d beta_code"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # Redis holds the job queue and the login sessions. Two accounts:
+  #   default (REDIS_PASSWORD)    the web app: full access
+  #   judge   (REDIS_JUDGE_PASSWORD)  the judge: only the job queue ("bull:*"), so a compromised judge
+  #                                   server cannot read login sessions
+  redis:
+    image: redis:7
+    profiles: ["data"]
+    restart: unless-stopped
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
+      REDIS_JUDGE_PASSWORD: ${REDIS_JUDGE_PASSWORD:-}
+    entrypoint: ["sh", "/redis-start.sh"]
+    volumes:
+      - redisdata:/data
+      - ./deploy/redis-start.sh:/redis-start.sh:ro
+    ports:
+      - "${DATA_BIND:-127.0.0.1}:${REDIS_PORT:-6379}:6379"
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=$$REDIS_PASSWORD redis-cli ping | grep -q PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  backup:
+    image: postgres:16-alpine
+    profiles: ["data"]
+    restart: unless-stopped
+    depends_on:
+      postgres: { condition: service_healthy }
+    environment:
+      PGHOST: postgres
+      PGUSER: postgres
+      PGPASSWORD: ${POSTGRES_PASSWORD:-}
+      PGDATABASE: beta_code
+      ALERT_WEBHOOK_URL: ${ALERT_WEBHOOK_URL:-}
+      OFFSITE_ENABLED: ${BACKUP_COPY_DIR:+yes}
+    volumes:
+      - ${BACKUP_DIR:-./backup}:/backup
+      - ./deploy/backup-loop.sh:/backup-loop.sh:ro
+      # optional second copy: set BACKUP_COPY_DIR to a network share / USB / synced folder
+      - ${BACKUP_COPY_DIR:-./backup-offsite}:/offsite
+    command: ["sh", "/backup-loop.sh"]
+
+  # ------------------------------------------------------------------- web
+  # Stateless: logins, rate limits and data are all in Redis/Postgres, so you can run any number of copies
+  # (on one server with `up -d --scale web=2`, or on several servers) behind a load balancer.
+  web:
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile.web
+    profiles: ["web"]
+    restart: unless-stopped
+    depends_on:
+      postgres: { condition: service_healthy, required: false }
+      redis: { condition: service_healthy, required: false }
+    environment:
+      NODE_ENV: production
+      # Defaults point at the services on this same server. On a multi-server setup, set DATABASE_URL and
+      # REDIS_URL in .env.prod to the data server's address.
+      DATABASE_URL: ${DATABASE_URL:-postgres://postgres:${POSTGRES_PASSWORD:-}@postgres:5432/beta_code}
+      DATABASE_SSL: ${DATABASE_SSL:-false}
+      REDIS_URL: ${REDIS_URL:-redis://:${REDIS_PASSWORD:-}@redis:6379}
+      ADMIN_USERNAME: ${ADMIN_USERNAME:-admin}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
+      RUNNER_SECRET: ${RUNNER_SECRET:-}
+      COOKIE_SECURE: ${COOKIE_SECURE:-true}
+      ALERT_WEBHOOK_URL: ${ALERT_WEBHOOK_URL:-}
+      SIGNUP_LIMIT_PER_IP: ${SIGNUP_LIMIT_PER_IP:-}
+      SIGNUP_LIMIT_TOTAL: ${SIGNUP_LIMIT_TOTAL:-}
+      PRIVACY_CONTACT: ${PRIVACY_CONTACT:-}
+    ports:
+      # a range ("4321-4325") lets you scale web on one server; one port is the normal case
+      - "${WEB_BIND:-127.0.0.1}:${WEB_PORT:-4321}:4321"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4321/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+  # Optional: HTTPS and load balancing in front of the web copies (health-checked via /api/health).
+  # UPSTREAM is a space-separated list, e.g. "10.0.0.2:4321 10.0.0.3:4321" (default: the web on this server).
+  caddy:
+    image: caddy:2
+    profiles: ["https"]
+    restart: unless-stopped
+    environment:
+      SITE_ADDRESS: ${SITE_ADDRESS:-localhost}
+      UPSTREAM: ${UPSTREAM:-web:4321}
+    ports:
+      - "${HTTP_PORT:-80}:80"
+      - "${HTTPS_PORT:-443}:443"
+    volumes:
+      - ./deploy/Caddyfile.compose:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+
+  # ----------------------------------------------------------------- judge
+  # Any number of judge servers can serve the same queue; if one dies, the others take over its jobs.
+
+  # Creates the judge's job folder with the right owner before the judge starts.
+  jobs-init:
+    image: busybox
+    profiles: ["judge"]
+    command: ["sh", "-c", "chown 1000:1000 ${JOBS_DIR:-/srv/beta-jobs} && chmod 700 ${JOBS_DIR:-/srv/beta-jobs}"]
+    volumes:
+      - ${JOBS_DIR:-/srv/beta-jobs}:${JOBS_DIR:-/srv/beta-jobs}
+
+  # The judge starts each submission in a throwaway sandbox container through the host's Docker socket.
+  # Whoever controls this container effectively controls that server's Docker: see DEPLOYMENT.md "Security".
+  # The job folder is mounted at the SAME path inside and outside, because the sandbox is started by the host's daemon.
+  runner:
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile.runner
+    profiles: ["judge"]
+    restart: unless-stopped
+    user: "1000:1000"
+    group_add:
+      - "${DOCKER_GID:-0}"
+    depends_on:
+      jobs-init: { condition: service_completed_successfully }
+      redis: { condition: service_healthy, required: false }
+      web: { condition: service_healthy, required: false }
+    environment:
+      # On a multi-server setup: JUDGE_REDIS_URL = the data server (judge account), WEB_URL = a web server or the load balancer.
+      REDIS_URL: ${JUDGE_REDIS_URL:-redis://judge:${REDIS_JUDGE_PASSWORD:-}@redis:6379}
+      FRONTEND_URL: ${WEB_URL:-http://web:4321}
+      RUNNER_SECRET: ${RUNNER_SECRET:-}
+      JOBS_BASE: ${JOBS_DIR:-/srv/beta-jobs}
+      CONCURRENCY: ${CONCURRENCY:-}
+      SANDBOX_USER: "1000:1000"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ${JOBS_DIR:-/srv/beta-jobs}:${JOBS_DIR:-/srv/beta-jobs}
+
+  # Only built (never run) so the judge finds the image on the host: use  --profile build-only build
+  sandbox:
+    build:
+      context: ./sandbox
+      dockerfile: Dockerfile
+    image: cpp-sandbox:latest
+    profiles: ["build-only"]
+
+volumes:
+  pgdata:
+  redisdata:
+  caddy_data:

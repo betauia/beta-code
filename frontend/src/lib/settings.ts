@@ -1,61 +1,57 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { getPool } from "./db";
+import { migrate } from "./migrate";
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
+// Settings live in Postgres (table `settings`) so they are backed up with the rest of the data.
+// The old settings-store.json is imported once, then ignored.
+const LEGACY = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "data", "settings-store.json");
 
-const SETTINGS_PATH = path.join(__dirname, "..", "data", "settings-store.json");
-
-interface Settings {
-  competition_start: string | null;
-  competition_end: string | null;
+let ready: Promise<void> | null = null;
+function init(): Promise<void> {
+  return (ready ??= (async () => {
+    const pool = (await getPool()) as any;
+    await migrate();
+    try {
+      const old = JSON.parse(fs.readFileSync(LEGACY, "utf-8"));
+      for (const k of ["competition_start", "competition_end"]) {
+        if (old[k]) await pool.query(`INSERT INTO settings VALUES ($1, $2) ON CONFLICT DO NOTHING`, [k, old[k]]);
+      }
+    } catch {} // no legacy file: nothing to import
+  })().catch((e) => { ready = null; throw e; }));
 }
 
-function readSettings(): Settings {
-  try {
-    const raw = fs.readFileSync(SETTINGS_PATH, "utf-8");
-    return JSON.parse(raw);
-  } catch (err: any) {
-    if (err?.code === "ENOENT") return { competition_start: null, competition_end: null };
-    throw err;
-  }
+async function get(key: string): Promise<string | null> {
+  await init();
+  const pool = (await getPool()) as any;
+  const r = await pool.query(`SELECT value FROM settings WHERE key = $1`, [key]);
+  return r.rows[0]?.value ?? null;
 }
 
-function writeSettings(settings: Settings): void {
-  fs.mkdirSync(path.dirname(SETTINGS_PATH), { recursive: true });
-  fs.writeFileSync(SETTINGS_PATH, JSON.stringify(settings, null, 2) + "\n");
+async function set(key: string, value: string | null): Promise<void> {
+  await init();
+  const pool = (await getPool()) as any;
+  if (value === null) await pool.query(`DELETE FROM settings WHERE key = $1`, [key]);
+  else await pool.query(`INSERT INTO settings VALUES ($1, $2) ON CONFLICT (key) DO UPDATE SET value = $2`, [key, value]);
 }
 
-export function getCompetitionStart(): string | null {
-  return readSettings().competition_start;
+export const getCompetitionStart = () => get("competition_start");
+export const setCompetitionStart = (d: string | null) => set("competition_start", d);
+export const getCompetitionEnd = () => get("competition_end");
+export const setCompetitionEnd = (d: string | null) => set("competition_end", d);
+
+// "fixed": each task is worth its own points. "dynamic": every task starts equal and loses value as more players solve it.
+export type ScoringMode = "fixed" | "dynamic";
+export const getScoringMode = async (): Promise<ScoringMode> => ((await get("scoring_mode")) === "dynamic" ? "dynamic" : "fixed");
+export const setScoringMode = (m: ScoringMode) => set("scoring_mode", m);
+
+export async function hasCompetitionStarted(): Promise<boolean> {
+  const start = await getCompetitionStart();
+  return !start || Date.now() >= new Date(start).getTime();
 }
 
-export function setCompetitionStart(dateISO: string | null): void {
-  const settings = readSettings();
-  settings.competition_start = dateISO;
-  writeSettings(settings);
-}
-
-export function hasCompetitionStarted(): boolean {
-  const start = getCompetitionStart();
-  if (!start) return true;
-  return Date.now() >= new Date(start).getTime();
-}
-
-
-export function getCompetitionEnd(): string | null {
-  return readSettings().competition_end;
-}
-
-export function setCompetitionEnd(dateISO: string | null): void {
-  const settings = readSettings();
-  settings.competition_end = dateISO;
-  writeSettings(settings);
-}
-
-export function hasCompetitionEnded(): boolean {
-  const end = getCompetitionEnd();
-  if (!end) return false;
-  return Date.now() >= new Date(end).getTime();
+export async function hasCompetitionEnded(): Promise<boolean> {
+  const end = await getCompetitionEnd();
+  return !!end && Date.now() >= new Date(end).getTime();
 }

@@ -3,203 +3,131 @@ export const prerender = false;
 
 import "../styles/global.css";
 import { getCurrentUser } from "../lib/session";
-import { getAllUsers, type User } from "../lib/users";
-import { initTasksTable, getAllTasks, type Task } from "../lib/tasks";
-import { getCompetitionEnd } from "../lib/settings";
+import { getStandings, freezeState, FREEZE_MINUTES } from "../lib/leaderboard";
 import ScoreGraph from "../components/ScoreGraph.astro";
 import Header from "../components/Header.astro";
 
 const user = await getCurrentUser(Astro.request);
-const competitionEnd = getCompetitionEnd();
-const FREEZE_MINUTES = 15;
-let leaderboardFrozen = false;
-let competitionOver = false;
-if (competitionEnd) {
-  const endTime = new Date(competitionEnd).getTime();
-  const msRemaining = endTime - Date.now();
-  leaderboardFrozen = msRemaining > 0 && msRemaining <= FREEZE_MINUTES * 60 * 1000;
-  competitionOver = msRemaining <= 0;
-}
-let users: User[] = [];
+const { frozen, over, end: competitionEnd } = await freezeState();
+// While frozen, the standings are not even sent to players' browsers (admins still see them).
+const hideStandings = frozen && !user?.is_admin;
 
+let standings: Awaited<ReturnType<typeof getStandings>> = [];
 try {
-  users = await getAllUsers();
+  standings = hideStandings ? [] : await getStandings();
 } catch (error) {
-  console.warn("Failed to load users for leaderboard", error);
-  users = [];
+  console.warn("Failed to load leaderboard", error);
 }
-
-let dbTasks: Task[] = [];
-try {
-  await initTasksTable();
-  dbTasks = await getAllTasks();
-} catch (error) {
-  console.warn("Failed to load tasks for leaderboard", error);
-}
-const pointsById = new Map(dbTasks.map((t) => [String(t.id), t.points]));
-
-const leaderboard = users
-  .filter((entry) => !entry.is_admin)
-  .map((entry) => {
-    const completed = entry.completed_tasks || [];
-    const totalPoints = completed.reduce((sum, taskId) => sum + (pointsById.get(taskId) ?? 0), 0);
-    return {
-      id: entry.id,
-      username: entry.username,
-      completedCount: completed.length,
-      totalPoints,
-    };
-  })
-  .sort((a, b) => {
-    if (b.totalPoints !== a.totalPoints) return b.totalPoints - a.totalPoints;
-    if (b.completedCount !== a.completedCount) return b.completedCount - a.completedCount;
-    return a.username.localeCompare(b.username);
-  });
-
-const currentUserIndex = user
-  ? leaderboard.findIndex((entry) => entry.username === user.username)
-  : -1;
+const mine = user ? standings.find((s) => s.username === user.username) : undefined;
 ---
 
 <html lang="en">
   <head>
     <meta charset="utf-8" />
     <link rel="icon" type="x-icon" href="/betaiconJustb.webp" />
-    <meta name="viewport" content="width=device-width" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Leaderboard - BETA-CODE</title>
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@400..900&display=swap" rel="stylesheet" />
   </head>
   <body>
+    <a class="skip-link" href="#standings">Skip to the standings</a>
     <Header user={user} />
 
-    <main class="leaderboard-page">
+    <main class="leaderboard-page" data-me={user?.username ?? ""}>
       <div class="leaderboard-intro">
         <h1>Leaderboard</h1>
-        <p class="p-text">Track the top performers and see how you rank against the community.</p>
-        {user && currentUserIndex >= 0 && (
-          <p class="leaderboard-rank">
-            Your rank: <strong>#{currentUserIndex + 1}</strong>
-          </p>
-        )}
+        <p class="p-text">Most points first. On a tie, whoever reached their score first ranks higher.</p>
+        <p class="leaderboard-rank" id="my-rank" hidden={!mine}>
+          Your rank: <strong id="my-rank-value">{mine ? `#${mine.rank}` : ""}</strong>
+        </p>
       </div>
-      {competitionEnd && !competitionOver && (
+
+      {competitionEnd && !over && (
         <div class="countdown-section">
-          <h1 id="cd-title" class="countdown-title">Competition ends in:</h1>
-          <div id="countdown" class="countdown-display">
-            <div class="countdown-unit">
-              <span id="cd-days" class="countdown-value">--</span>
-              <span class="countdown-label">Days</span>
-            </div>
-            <span class="countdown-separator">:</span>
-            <div class="countdown-unit">
-              <span id="cd-hours" class="countdown-value">--</span>
-              <span class="countdown-label">Hours</span>
-            </div>
-            <span class="countdown-separator">:</span>
-            <div class="countdown-unit">
-              <span id="cd-minutes" class="countdown-value">--</span>
-              <span class="countdown-label">Minutes</span>
-            </div>
-            <span class="countdown-separator">:</span>
-            <div class="countdown-unit">
-              <span id="cd-seconds" class="countdown-value">--</span>
-              <span class="countdown-label">Seconds</span>
-            </div>
+          <h2 id="cd-title" class={`countdown-title ${frozen ? "frozen" : ""}`}>
+            {frozen ? "Results revealed in:" : "Competition ends in:"}
+          </h2>
+          <div id="countdown" class="countdown-display" role="timer" aria-labelledby="cd-title">
+            <div class="countdown-unit"><span id="cd-days" class="countdown-value">--</span><span class="countdown-label">Days</span></div>
+            <span class="countdown-separator" aria-hidden="true">:</span>
+            <div class="countdown-unit"><span id="cd-hours" class="countdown-value">--</span><span class="countdown-label">Hours</span></div>
+            <span class="countdown-separator" aria-hidden="true">:</span>
+            <div class="countdown-unit"><span id="cd-minutes" class="countdown-value">--</span><span class="countdown-label">Minutes</span></div>
+            <span class="countdown-separator" aria-hidden="true">:</span>
+            <div class="countdown-unit"><span id="cd-seconds" class="countdown-value">--</span><span class="countdown-label">Seconds</span></div>
           </div>
         </div>
       )}
 
-      <div id="leaderboard-content" style={leaderboardFrozen ? "display:none" : ""}>
-        <div class="graph-section">
-          <h2>Score Progress</h2>
-          <div class="graph-card">
-            <ScoreGraph refreshMs={5000} />
-          </div>
-        </div>
-
-        {leaderboard.length === 0 ? (
-          <div class="leaderboard-empty">
-            <p>No scores yet</p>
-          </div>
-        ) : (
-          <div class="leaderboard-card">
-            <table class="leaderboard-table">
-              <thead>
-                <tr>
-                  <th>Rank</th>
-                  <th>Player</th>
-                  <th>Tasks Completed</th>
-                  <th>Total Points</th>
-                </tr>
-              </thead>
-              <tbody>
-                {leaderboard.map((entry, index) => (
-                  <tr class={user?.username === entry.username ? "is-current" : ""}>
-                    <td>#{index + 1}</td>
-                    <td>{entry.username}</td>
-                    <td>{entry.completedCount}</td>
-                    <td>{entry.totalPoints}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
+      <div id="frozen-banner" class="frozen-banner" role="status" hidden={!hideStandings}>
+        The leaderboard is frozen for the last {FREEZE_MINUTES} minutes. The final results appear when the competition ends. Keep solving!
       </div>
+
+      <div id="leaderboard-content" hidden={hideStandings}>
+        <section class="graph-section" aria-labelledby="graph-title">
+          <h2 id="graph-title">Score progress</h2>
+          <div class="graph-card">
+            <ScoreGraph refreshMs={10000} />
+          </div>
+        </section>
+
+        <section class="leaderboard-card" id="standings" tabindex="-1" aria-labelledby="standings-title">
+          <div class="standings-head">
+            <h2 id="standings-title">Standings</h2>
+            <span class="updated" id="updated">Updates automatically</span>
+          </div>
+          <p class="leaderboard-empty" id="empty" hidden={standings.length > 0}>No scores yet</p>
+          <table class="leaderboard-table" hidden={standings.length === 0}>
+            <caption class="sr-only">Players ranked by points</caption>
+            <thead>
+              <tr>
+                <th scope="col">Rank</th>
+                <th scope="col">Player</th>
+                <th scope="col">Tasks solved</th>
+                <th scope="col">Points</th>
+              </tr>
+            </thead>
+            <tbody id="standings-body">
+              {standings.map((s) => (
+                <tr class={user?.username === s.username ? "is-current" : ""}>
+                  <td>#{s.rank}</td>
+                  <td>{s.username}{user?.username === s.username && <span class="you"> (you)</span>}</td>
+                  <td>{s.solved}</td>
+                  <td>{s.points}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </section>
+      </div>
+
+      <p class="sr-only" id="rank-announcer" aria-live="polite"></p>
     </main>
 
     <script define:vars={{ competitionEnd, FREEZE_MINUTES }}>
-      function pad(n) {
-        return String(n).padStart(2, '0');
-      }
+      const pad = (n) => String(n).padStart(2, '0');
 
       function updateCountdown() {
         const daysEl = document.getElementById('cd-days');
-        const hoursEl = document.getElementById('cd-hours');
-        const minutesEl = document.getElementById('cd-minutes');
-        const secondsEl = document.getElementById('cd-seconds');
-        const titleEl = document.getElementById('cd-title');
-        const frozenBanner = document.getElementById('frozen-banner');
-        const leaderboardContent = document.getElementById('leaderboard-content');
-
         if (!competitionEnd || !daysEl) return;
 
-        const endTime = new Date(competitionEnd).getTime();
-        const now = Date.now();
-        const diff = endTime - now;
-
+        const diff = new Date(competitionEnd).getTime() - Date.now();
         if (diff <= 0) {
-          // Competition is over — reload to show final results
-          window.location.reload();
+          window.location.reload(); // competition over: show final results
           return;
         }
-
         const totalSeconds = Math.floor(diff / 1000);
-        const days = Math.floor(totalSeconds / 86400);
-        const hours = Math.floor((totalSeconds % 86400) / 3600);
-        const minutes = Math.floor((totalSeconds % 3600) / 60);
-        const seconds = totalSeconds % 60;
+        daysEl.textContent = pad(Math.floor(totalSeconds / 86400));
+        document.getElementById('cd-hours').textContent = pad(Math.floor((totalSeconds % 86400) / 3600));
+        document.getElementById('cd-minutes').textContent = pad(Math.floor((totalSeconds % 3600) / 60));
+        document.getElementById('cd-seconds').textContent = pad(totalSeconds % 60);
 
-        daysEl.textContent = pad(days);
-        hoursEl.textContent = pad(hours);
-        minutesEl.textContent = pad(minutes);
-        secondsEl.textContent = pad(seconds);
-
-        const freezeMs = FREEZE_MINUTES * 60 * 1000;
-        const isFrozen = diff <= freezeMs;
-
+        const isFrozen = diff <= FREEZE_MINUTES * 60 * 1000;
+        const titleEl = document.getElementById('cd-title');
+        titleEl.textContent = isFrozen ? 'Results revealed in:' : 'Competition ends in:';
+        titleEl.classList.toggle('frozen', isFrozen);
         if (isFrozen) {
-          titleEl.textContent = 'Results revealed in:';
-          titleEl.classList.add('frozen');
-          if (frozenBanner) frozenBanner.style.display = '';
-          if (leaderboardContent) leaderboardContent.style.display = 'none';
-        } else {
-          titleEl.textContent = 'Competition ends in:';
-          titleEl.classList.remove('frozen');
-          if (frozenBanner) frozenBanner.style.display = 'none';
-          if (leaderboardContent) leaderboardContent.style.display = '';
+          document.getElementById('frozen-banner').hidden = false;
+          document.getElementById('leaderboard-content').hidden = true;
         }
       }
 
@@ -207,6 +135,90 @@ const currentUserIndex = user
         updateCountdown();
         setInterval(updateCountdown, 1000);
       }
+    </script>
+
+    <script>
+      // Live standings: refresh every 10 s while the tab is visible.
+      const REFRESH_MS = 10_000;
+      const me = document.querySelector<HTMLElement>('.leaderboard-page')?.dataset.me ?? '';
+      const body = document.getElementById('standings-body')!;
+      const table = body.closest('table')!;
+      const empty = document.getElementById('empty')!;
+      const updated = document.getElementById('updated')!;
+      const myRank = document.getElementById('my-rank')!;
+      const myRankValue = document.getElementById('my-rank-value')!;
+      const announcer = document.getElementById('rank-announcer')!;
+      let lastRank = Number(myRankValue.textContent?.replace('#', '')) || 0;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+
+      type Standing = { rank: number; username: string; points: number; solved: number };
+
+      function render(standings: Standing[]) {
+        const rows = standings.map((s) => {
+          const tr = document.createElement('tr');
+          if (s.username === me) tr.className = 'is-current';
+          const cells = [`#${s.rank}`, s.username, String(s.solved), String(s.points)];
+          cells.forEach((text, i) => {
+            const td = document.createElement('td');
+            td.textContent = text; // usernames are inserted as text, never as HTML
+            if (i === 1 && s.username === me) {
+              const you = document.createElement('span');
+              you.className = 'you';
+              you.textContent = ' (you)';
+              td.appendChild(you);
+            }
+            tr.appendChild(td);
+          });
+          return tr;
+        });
+        body.replaceChildren(...rows);
+        table.hidden = standings.length === 0;
+        empty.hidden = standings.length > 0;
+
+        const mine = standings.find((s) => s.username === me);
+        myRank.hidden = !mine;
+        if (mine) {
+          myRankValue.textContent = `#${mine.rank}`;
+          if (lastRank && mine.rank !== lastRank) {
+            announcer.textContent = `Your rank is now ${mine.rank}${mine.rank < lastRank ? ', up from ' : ', down from '}${lastRank}.`;
+          }
+          lastRank = mine.rank;
+        }
+      }
+
+      async function refresh() {
+        try {
+          const res = await fetch('/api/leaderboard', { cache: 'no-store' });
+          if (!res.ok) throw new Error(String(res.status));
+          const data = await res.json();
+          if (data.over && document.getElementById('cd-title')) {
+            window.location.reload(); // competition just ended: show the final page
+            return;
+          }
+          if (data.frozen && data.standings.length === 0) {
+            document.getElementById('frozen-banner')!.hidden = false;
+            document.getElementById('leaderboard-content')!.hidden = true;
+          } else {
+            render(data.standings);
+          }
+          updated.textContent = `Updated ${new Date().toLocaleTimeString('en-GB')}`;
+        } catch {
+          updated.textContent = 'Could not refresh, retrying…';
+        }
+        schedule();
+      }
+
+      function schedule() {
+        clearTimeout(timer);
+        if (document.visibilityState === 'visible') timer = setTimeout(refresh, REFRESH_MS);
+      }
+
+      // Don't poll from background tabs; catch up immediately when the player comes back.
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible') refresh();
+        else clearTimeout(timer);
+      });
+      schedule();
     </script>
 
     <style>
@@ -217,9 +229,7 @@ const currentUserIndex = user
         text-align: left;
       }
 
-      .leaderboard-intro h1 {
-        margin-bottom: 8px;
-      }
+      .leaderboard-intro h1 { margin-bottom: 8px; }
 
       .leaderboard-rank {
         margin-top: 8px;
@@ -233,6 +243,19 @@ const currentUserIndex = user
         margin-top: 24px;
         box-shadow: 0 12px 24px rgba(0, 0, 0, 0.25);
       }
+
+      .leaderboard-card:focus { outline: none; }
+
+      .standings-head {
+        display: flex;
+        justify-content: space-between;
+        align-items: baseline;
+        gap: 12px;
+        flex-wrap: wrap;
+      }
+
+      .standings-head h2 { margin: 0 0 12px; font-size: 1.2rem; }
+      .updated { color: var(--small-text); font-size: 0.8rem; }
 
       .leaderboard-table {
         width: 100%;
@@ -259,7 +282,10 @@ const currentUserIndex = user
         font-weight: 600;
       }
 
-      .leaderboard-empty {
+      .you { color: var(--small-text); font-weight: 400; }
+
+      .leaderboard-empty,
+      .frozen-banner {
         margin-top: 24px;
         padding: 20px 24px;
         border-radius: 12px;
@@ -268,14 +294,11 @@ const currentUserIndex = user
         color: var(--small-text);
       }
 
-      .graph-section {
-        margin-top: 48px;
-      }
- 
-      .graph-section h2 {
-        margin-bottom: 8px;
-      }
- 
+      .frozen-banner { color: #ffc24d; font-weight: 600; }
+
+      .graph-section { margin-top: 48px; }
+      .graph-section h2 { margin-bottom: 8px; }
+
       .graph-card {
         background: #111b2b;
         border-radius: 16px;
@@ -298,9 +321,7 @@ const currentUserIndex = user
         letter-spacing: 0.08em;
       }
 
-      .countdown-title.frozen {
-        color: #ffae00;
-      }
+      .countdown-title.frozen { color: #ffae00; }
 
       .countdown-display {
         display: flex;
@@ -321,7 +342,7 @@ const currentUserIndex = user
       }
 
       .countdown-value {
-        font-family: "Orbitron", sans-serif;
+        font-family: "Orbitron Variable", sans-serif;
         font-size: 2.8rem;
         font-weight: 700;
         color: var(--beta-blue);
@@ -338,11 +359,23 @@ const currentUserIndex = user
       }
 
       .countdown-separator {
-        font-family: "Orbitron", sans-serif;
+        font-family: "Orbitron Variable", sans-serif;
         font-size: 2.4rem;
         font-weight: 700;
         color: var(--small-text);
         padding-bottom: 20px;
+      }
+
+      @media (max-width: 600px) {
+        .leaderboard-page { padding: 20px 12px 48px; }
+        .leaderboard-card, .graph-card { padding: 14px; }
+        .leaderboard-table th, .leaderboard-table td { padding: 10px 4px; font-size: 0.9rem; }
+        .countdown-title { font-size: 1rem; margin-bottom: 20px; }
+        .countdown-display { gap: 4px; }
+        .countdown-unit { min-width: 0; padding: 10px 8px; flex: 1; }
+        .countdown-value { font-size: 1.6rem; }
+        .countdown-label { font-size: 0.6rem; letter-spacing: 0.04em; }
+        .countdown-separator { font-size: 1.4rem; padding-bottom: 14px; }
       }
     </style>
   </body>

@@ -2,9 +2,11 @@ import { Worker } from "bullmq";
 import IORedis from "ioredis";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+import { availableParallelism } from "node:os";
+import { runSandbox } from "./sandbox.js";
 import { mkdtemp, mkdir, writeFile, readFile, rm } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 
 const execFileAsync = promisify(execFile);
 
@@ -16,11 +18,12 @@ const FRONTEND_URL = process.env.FRONTEND_URL || "http://localhost:4321";
 
 const RUNNER_SECRET = process.env.RUNNER_SECRET || "";
 
-const JOBS_BASE =
-  process.env.JOBS_BASE ||
-  join(__dirname, "jobs");
+// Docker needs an absolute path for the bind mount, so resolve a relative JOBS_BASE (e.g. "./runner/jobs").
+const JOBS_BASE = resolve(process.env.JOBS_BASE || join(__dirname, "jobs"));
 
-const CONCURRENCY = Number(process.env.CONCURRENCY || "50");
+// Each job is compile-heavy (up to 1 CPU), so more parallel jobs than CPU cores just makes every job slower.
+// Default: one less than the number of cores. See DEPLOYMENT.md ("Sizing") for measured numbers.
+const CONCURRENCY = Number(process.env.CONCURRENCY || Math.max(1, availableParallelism() - 1));
 
 if (!REDIS_URL) throw new Error("Missing REDIS_URL");
 
@@ -78,23 +81,7 @@ function norm(s) {
   return String(s ?? "").replace(/\r\n/g, "\n").trimEnd();
 }
 
-async function runDocker(mountDir) {
-  const args = [
-    "run", "--rm",
-    "--network", "none",
-    "--cpus", "1.0",
-    "--memory", "256m",
-    "--pids-limit", "64",
-    "--security-opt", "no-new-privileges",
-    "--cap-drop", "ALL",
-    "--user", `${process.getuid?.() ?? 1000}:${process.getgid?.() ?? 1000}`,
-    "-v", `${mountDir}:/sandbox:rw`,
-    "--tmpfs", "/tmp:rw,noexec,nosuid,size=64m",
-    "cpp-sandbox:latest",
-  ];
-
-  await execFileAsync("docker", args, { timeout: 30000 });
-}
+const runDocker = runSandbox;
 
 const connection = new IORedis(REDIS_URL, { maxRetriesPerRequest: null });
 

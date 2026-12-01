@@ -1,85 +1,114 @@
 ---
 export const prerender = false;
- 
+
 import "../../styles/global.css";
 import { initTasksTable, getAllTasks } from "../../lib/tasks";
 import { getCurrentUser } from "../../lib/session";
 import { hasCompetitionStarted } from "../../lib/settings";
+import { getTaskPoints } from "../../lib/leaderboard";
 import Header from "../../components/Header.astro";
 
-if (!hasCompetitionStarted()) {
+if (!await hasCompetitionStarted()) {
   return Astro.redirect("/");
 }
- 
+
 const user = await getCurrentUser(Astro.request);
 const completedTasks = user?.completed_tasks || [];
 
 await initTasksTable();
 const tasks = await getAllTasks();
+const points = await getTaskPoints();
 ---
- 
+
 <html lang="en">
 <head>
   <meta charset="utf-8" />
   <link rel="icon" type="x-icon" href="/betaiconJustb.webp" />
-  <meta name="viewport" content="width=device-width" />
-  <title>Play - BETA-CODE</title>
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@400..900&display=swap" rel="stylesheet">
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Tasks - BETA-CODE</title>
 </head>
+<body>
+  <a class="skip-link" href="#main-content">Skip to the tasks</a>
+  <Header user={user} />
 
-<Header user={user} />
-
-  <main style="max-width: 900px; margin: 0 auto; padding: 16px;">
+  <main class="tasks-page" id="main-content" tabindex="-1">
     <h1>All Tasks</h1>
     <p class="p-text">Choose a task to start coding.</p>
-    {user && (
-            <p class="p-text">Completed: {completedTasks.length} / {tasks.length}</p>
+    {user ? (
+      <p class="p-text">Completed: {completedTasks.length} / {tasks.length}</p>
+    ) : (
+      <p class="p-text"><a href="/auth">Log in or sign up</a> to submit solutions and appear on the leaderboard.</p>
     )}
-    <ul style="list-style:none; padding:0; display:grid; gap:12px;">
+    <ul class="task-list">
       {tasks.map((t) => {
         const isCompleted = completedTasks.includes(String(t.id));
         return (
-          <li class={`task-item ${isCompleted ? 'completed' : ''}`}>
-            <div style="display:flex; justify-content:space-between; align-items:center;">
-              <div>
+          <li>
+            <a class={`task-item ${isCompleted ? "completed" : ""}`} href={`/problems/${t.id}`}>
+              <span class="task-main">
                 <strong>
-                  {isCompleted && <span class="check-mark">✓ </span>}
+                  {isCompleted && <span class="check-mark" aria-hidden="true">✓ </span>}
                   {t.name}
+                  {isCompleted && <span class="sr-only"> (solved)</span>}
                 </strong>
-                <div class="p-text">
-                  Difficulty: {t.difficulty === "Easy" && <span class="type-tag easy-tag">Easy</span>}
-                  {t.difficulty === "Medium" && <span class="type-tag medium-tag">Medium</span>}
-                  {t.difficulty === "Hard" && <span class="type-tag hard-tag">Hard</span>}
-                  |  Points: {t.points}
-                </div>
-              </div>
-              <a href={`/problems/${t.id}`}>Open</a>
-            </div>
+                <span class="p-text task-meta">
+                  <span class={`type-tag ${t.difficulty.toLowerCase()}-tag`}>{t.difficulty}</span>
+                  {points.get(String(t.id)) ?? t.points} points
+                </span>
+              </span>
+              <span class="open" aria-hidden="true">Open →</span>
+            </a>
           </li>
         );
       })}
     </ul>
   </main>
- 
+
   <style>
+    .tasks-page {
+      max-width: 900px;
+      margin: 0 auto;
+      padding: 16px;
+    }
+
+    .tasks-page:focus { outline: none; }
+
+    .tasks-page a { color: var(--beta-blue); }
+
+    .task-list {
+      list-style: none;
+      padding: 0;
+      display: grid;
+      gap: 12px;
+    }
+
+    /* The whole card is the link: one clear, large target per task. */
     .task-item {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
       border: 1px solid #333;
       border-radius: 12px;
-      padding: 12px;
+      padding: 12px 14px;
+      color: var(--text-color) !important;
+      text-decoration: none;
+      transition: border-color 0.15s, background 0.15s;
     }
- 
+
+    .task-item:hover { border-color: var(--beta-blue); background: rgba(0, 133, 254, 0.06); }
+
     .task-item.completed {
       border-color: #2d8a4e;
       background: rgba(45, 138, 78, 0.1);
     }
- 
-    .check-mark {
-      color: #2d8a4e;
-    }
 
-     
+    .task-main { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+    .task-meta { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 0.9rem; }
+
+    .check-mark { color: #2ecc71; }
+    .open { color: var(--beta-blue); white-space: nowrap; font-weight: 600; }
+
     .type-tag {
       display: inline-block;
       padding: 0.1rem 0.5rem;
@@ -87,7 +116,6 @@ const tasks = await getAllTasks();
       font-size: 0.75rem;
       font-weight: 600;
       text-transform: uppercase;
-      margin-right: 0.5rem;
     }
 
     .easy-tag {

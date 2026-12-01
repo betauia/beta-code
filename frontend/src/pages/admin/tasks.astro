@@ -6,6 +6,7 @@ import { getCurrentUser } from "../../lib/session";
 import { initTasksTable, getAllTasks, type Task } from "../../lib/tasks";
 import Header from "../../components/Header.astro";
 import AdminNav from "../../components/AdminNav.astro";
+import AuthoringTips from "../../components/AuthoringTips.astro";
  
 const user = await getCurrentUser(Astro.request);
  
@@ -28,9 +29,6 @@ try {
     <link rel="icon" type="x-icon" href="/betaiconJustb.webp" />
     <meta name="viewport" content="width=device-width" />
     <title>Tasks - Admin Panel - BETA-CODE</title>
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@400..900&display=swap" rel="stylesheet" />
   </head>
   <body>
     <Header user={user} />
@@ -41,9 +39,10 @@ try {
         <p class="p-text">Manage players, tasks, and tests.</p>
       </div>
  
-      <div id="status-message" class="status-message" style="display: none;"></div>
  
       <AdminNav active="tasks" />
+
+      <AuthoringTips />
  
       <div class="admin-content">
         <div class="admin-card">
@@ -109,12 +108,12 @@ try {
                 <tbody id="tasks-tbody">
                   {dbTasks.map(t => (
                     <tr data-task-id={t.id}>
-                      <td>{t.id}</td>
-                      <td>{t.name}</td>
-                      <td><span class={`type-badge ${t.type === 'fix' ? 'fix-badge' : 'solve-badge'}`}>{t.type === 'fix' ? 'Bug Fix' : 'Solve'}</span></td>
-                      <td>{t.difficulty}</td>
-                      <td>{t.points}</td>
-                      <td>
+                      <td data-label="ID">{t.id}</td>
+                      <td data-label="Name">{t.name}</td>
+                      <td data-label="Type"><span class={`type-badge ${t.type === 'fix' ? 'fix-badge' : 'solve-badge'}`}>{t.type === 'fix' ? 'Bug Fix' : 'Solve'}</span></td>
+                      <td data-label="Difficulty">{t.difficulty}</td>
+                      <td data-label="Points">{t.points}</td>
+                      <td data-label="Actions">
                         <button class="edit-task-btn" data-task-id={t.id}>Edit</button>
                         <button class="delete-task-btn" data-task-id={t.id}>Delete</button>
                       </td>
@@ -129,15 +128,7 @@ try {
     </main>
  
     <script>
-      const statusEl = document.getElementById('status-message');
- 
-      function showStatus(msg: string, isError = false) {
-        if (!statusEl) return;
-        statusEl.textContent = msg;
-        statusEl.className = isError ? 'status-message status-error' : 'status-message status-success';
-        statusEl.style.display = 'block';
-        setTimeout(() => { statusEl.style.display = 'none'; }, 3000);
-      }
+      import { showStatus, confirmDialog } from '../../lib/admin-ui';
  
       function escHtml(str: unknown): string {
         return String(str ?? '')
@@ -218,12 +209,12 @@ try {
         const tr = document.createElement('tr');
         tr.dataset.taskId = String(task.id);
         tr.innerHTML = `
-          <td>${escHtml(task.id)}</td>
-          <td>${escHtml(task.name)}</td>
-          <td>${typeBadge}</td>
-          <td>${escHtml(task.difficulty)}</td>
-          <td>${escHtml(task.points)}</td>
-          <td><button class="edit-task-btn" data-task-id="${escHtml(task.id)}">Edit</button> <button class="delete-task-btn" data-task-id="${escHtml(task.id)}">Delete</button></td>
+          <td data-label="ID">${escHtml(task.id)}</td>
+          <td data-label="Name">${escHtml(task.name)}</td>
+          <td data-label="Type">${typeBadge}</td>
+          <td data-label="Difficulty">${escHtml(task.difficulty)}</td>
+          <td data-label="Points">${escHtml(task.points)}</td>
+          <td data-label="Actions"><button class="edit-task-btn" data-task-id="${escHtml(task.id)}">Edit</button> <button class="delete-task-btn" data-task-id="${escHtml(task.id)}">Delete</button></td>
         `;
         tr.querySelector('.delete-task-btn')?.addEventListener('click', handleDeleteTask);
         tr.querySelector('.edit-task-btn')?.addEventListener('click', handleEditTask);
@@ -254,7 +245,7 @@ try {
       async function handleDeleteTask(e: Event) {
         const btn = e.currentTarget as HTMLElement;
         const taskId = Number(btn.getAttribute('data-task-id'));
-        if (!confirm(`Delete task #${taskId} and all its tests? This cannot be undone.`)) return;
+        if (!(await confirmDialog(`Delete task #${taskId} and all its tests? This cannot be undone.`, { title: 'Delete task', confirmLabel: 'Delete', danger: true }))) return;
         const res = await fetch('/api/admin/tasks', {
           method: 'DELETE',
           headers: { 'Content-Type': 'application/json' },

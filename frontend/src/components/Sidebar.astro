@@ -1,5 +1,5 @@
 ---
-type Problem = { id: string; title: string; points: number };
+type Problem = { id: string; title: string; points: number; done?: boolean };
 
 const { problems, activeId } = Astro.props as {
   problems: Problem[];
@@ -7,22 +7,25 @@ const { problems, activeId } = Astro.props as {
 };
 ---
 
-<aside class="sidebar">
-  <nav class="site-nav">
-			<a href="../../">Home</a>
-			<a href="/problems">Tasks</a>
-      <a href="/leaderboard">Leaderboard</a>
-		</nav>
+<aside class="sidebar" aria-label="All tasks">
+  <nav class="sidebar-site-nav" aria-label="Site">
+    <a href="/">Home</a>
+    <a href="/problems">Tasks</a>
+    <a href="/leaderboard">Leaderboard</a>
+  </nav>
 
-  <nav class="sidebar-nav">
+  <nav class="sidebar-nav" aria-label="Tasks">
     {problems.map((p) => (
       <a
-        class={`sidebar-link ${activeId === p.id ? "active" : ""}`}
+        class={`sidebar-link ${activeId === p.id ? "active" : ""} ${p.done ? "done" : ""}`}
         href={`/problems/${p.id}`}
+        aria-current={activeId === p.id ? "page" : undefined}
       >
-        <span class="sidebar-link-title">{p.id}</span>
+        <span class="sidebar-link-id">{p.id}</span>
         <span class="sidebar-link-title">{p.title}</span>
-        <span class="sidebar-link-points">{p.points}p</span>
+        <span class="sidebar-link-points">
+          {p.done && <span class="done-mark" aria-label="solved">✓ </span>}{p.points}p
+        </span>
       </a>
     ))}
   </nav>
@@ -31,18 +34,29 @@ const { problems, activeId } = Astro.props as {
 <style>
   .sidebar {
     width: 300px;
-    min-height: calc(100vh - 0px);
+    flex-shrink: 0;
+    min-height: 100vh;
     padding: 16px;
     border-right: 1px solid rgba(255,255,255,0.12);
     position: sticky;
     top: 0;
     align-self: flex-start;
+    box-sizing: border-box;
   }
 
-  .sidebar-id {
-    font-weight: 700;
+  .sidebar-site-nav {
+    display: flex;
+    gap: 16px;
     margin-bottom: 12px;
   }
+
+  .sidebar-site-nav a {
+    color: var(--text-color);
+    text-decoration: none;
+    font-weight: 600;
+  }
+
+  .sidebar-site-nav a:hover { color: var(--beta-blue); }
 
   .sidebar-nav {
     display: flex;
@@ -68,11 +82,17 @@ const { problems, activeId } = Astro.props as {
   }
 
   .sidebar-link.active {
-    border-color: rgba(255,255,255,0.35);
-    background: rgba(0,0,0,0.28);
+    border-color: var(--beta-blue);
+    background: rgba(0,133,254,0.12);
   }
 
+  .sidebar-link.done { border-color: rgba(46, 204, 113, 0.35); }
+  .done-mark { color: #2ecc71; }
+
+  .sidebar-link-id { color: var(--small-text); min-width: 1.6em; }
+
   .sidebar-link-title {
+    flex: 1;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -83,22 +103,24 @@ const { problems, activeId } = Astro.props as {
     font-size: 0.9em;
     flex-shrink: 0;
   }
-  
-  .easy-tag {
-    background: rgba(46, 204, 113, 0.15);
-    color: #2ecc71;
-    border: 1px solid rgba(46, 204, 113, 0.3);
-  }
 
-  .medium-tag {
-    background: rgba(241, 196, 15, 0.15);
-    color: #f1c40f;
-    border: 1px solid rgba(241, 196, 15, 0.3);
-  }
-
-  .hard-tag {
-    background: rgba(231, 76, 60, 0.15);
-    color: #e74c3c;
-    border: 1px solid rgba(231, 76, 60, 0.3);
+  /* Phones: the task list becomes one swipeable row above the task; the header already has the site links. */
+  @media (max-width: 800px) {
+    .sidebar {
+      width: 100%;
+      min-height: 0;
+      position: static;
+      padding: 8px 12px;
+      border-right: none;
+      border-bottom: 1px solid rgba(255,255,255,0.12);
+    }
+    .sidebar-site-nav { display: none; }
+    .sidebar-nav {
+      flex-direction: row;
+      overflow-x: auto;
+      padding-bottom: 6px;
+      scrollbar-width: thin;
+    }
+    .sidebar-link { flex: 0 0 auto; max-width: 70vw; padding: 8px 10px; }
   }
 </style>

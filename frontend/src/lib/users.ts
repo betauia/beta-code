@@ -9,37 +9,62 @@ export interface User {
   created_at: Date;
 }
  
-// Initialize the users table
+import { migrate } from "./migrate";
+
+// Ensure schema (see migrate.ts) and sync the admin account from env.
 export async function initUsersTable() {
-  const pool = await getPool() as any;
-  await pool.query(`
-    CREATE TABLE IF NOT EXISTS users (
-      id SERIAL PRIMARY KEY,
-      username VARCHAR(50) UNIQUE NOT NULL,
-      password_hash VARCHAR(128) NOT NULL,
-      salt VARCHAR(32) NOT NULL,
-      completed_tasks TEXT[] DEFAULT '{}',
-      is_admin BOOLEAN DEFAULT FALSE,
-      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-    )
-  `);
-  await pool.query(`
-    ALTER TABLE users ADD COLUMN IF NOT EXISTS is_admin BOOLEAN DEFAULT FALSE
-  `);
-  // Create default admin user if it doesn't exist
-  const existing = await pool.query(
-    `SELECT id FROM users WHERE id = 0 OR username = 'admin'`
-  );
-  if (existing.rows.length === 0) {
+  await migrate();
+  await syncAdmin((await getPool()) as any);
+}
+export const initCodeSavesTable = migrate;
+export const initTaskCompletionsTable = migrate;
+
+// scrypt, stored as "scrypt$<hex hash>" (salt in its own column).
+// Legacy rows hold a bare sha256 hex and are upgraded on next successful login.
+export const hashPassword = (pw: string, salt: string) =>
+  "scrypt$" + crypto.scryptSync(pw, salt, 64).toString("hex");
+
+export function checkPassword(pw: string, row: { password_hash: string; salt: string }): boolean {
+  const legacy = !row.password_hash.startsWith("scrypt$");
+  const got = legacy
+    ? crypto.createHash("sha256").update(pw + row.salt).digest("hex")
+    : hashPassword(pw, row.salt);
+  const a = Buffer.from(got), b = Buffer.from(row.password_hash);
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+// Admin account comes from ADMIN_USERNAME / ADMIN_PASSWORD env vars (never from source).
+// No env vars -> no admin is created, and the old default 'admin123' account is disabled.
+// One shared promise: concurrent first requests must all wait for the same sync. (Several syncs racing
+// could reset the id sequence backwards under signups that were already inserting rows.)
+let adminSync: Promise<void> | null = null;
+function syncAdmin(pool: any): Promise<void> {
+  return (adminSync ??= doSyncAdmin(pool).catch((e) => { adminSync = null; throw e; }));
+}
+async function doSyncAdmin(pool: any) {
+  const name = process.env.ADMIN_USERNAME || import.meta.env.ADMIN_USERNAME;
+  const pass = process.env.ADMIN_PASSWORD || import.meta.env.ADMIN_PASSWORD;
+  if (!name || !pass) {
+    console.warn("ADMIN_USERNAME/ADMIN_PASSWORD not set: admin login disabled");
+    await pool.query(`UPDATE users SET password_hash = '!', salt = '' WHERE is_admin = TRUE`);
+  } else {
     const salt = crypto.randomBytes(16).toString("hex");
-    const passwordHash = hashPassword("admin123", salt);
-    await pool.query(
-       `INSERT INTO users (id, username, password_hash, salt, completed_tasks, is_admin)
-       VALUES (0, 'admin', $1, $2, '{}', TRUE)`,
-      [passwordHash, salt]
+    const vals = [name, hashPassword(pass, salt), salt];
+    // Update the existing admin row (whatever its id/username), else create one.
+    const upd = await pool.query(
+      `UPDATE users SET username = $1, password_hash = $2, salt = $3
+       WHERE id = (SELECT id FROM users WHERE is_admin ORDER BY id LIMIT 1)`,
+      vals
     );
+    if (upd.rowCount === 0) {
+      await pool.query(
+        `INSERT INTO users (id, username, password_hash, salt, completed_tasks, is_admin)
+         VALUES (0, $1, $2, $3, '{}', TRUE)
+         ON CONFLICT (username) DO UPDATE SET password_hash = $2, salt = $3, is_admin = TRUE`,
+        vals
+      );
+    }
   }
-  
   await pool.query(`
     SELECT setval(
       pg_get_serial_sequence('users','id'),
@@ -47,11 +72,6 @@ export async function initUsersTable() {
       false
     )
   `);
-}
- 
-// Hash password with salt
-function hashPassword(password: string, salt: string): string {
-  return crypto.createHash("sha256").update(password + salt).digest("hex");
 }
 
 function rowToUser(row: any): User {
@@ -80,7 +100,8 @@ export async function createUser(username: string, password: string): Promise<Us
     return rowToUser(result.rows[0]);
   } catch (err: unknown) {
     // Username already exists
-    if ((err as { code?: string }).code === "23505") {
+    // only a duplicate username means "taken"; any other unique violation is a real error
+    if ((err as { code?: string; constraint?: string }).code === "23505" && (err as { constraint?: string }).constraint === "users_username_key") {
       return null;
     }
     throw err;
@@ -101,10 +122,12 @@ export async function verifyUser(username: string, password: string): Promise<Us
   }
  
   const row = result.rows[0];
-  const passwordHash = hashPassword(password, row.salt);
- 
-  if (passwordHash !== row.password_hash) {
+  if (!checkPassword(password, row)) {
     return null;
+  }
+  if (!row.password_hash.startsWith("scrypt$")) {
+    const salt = crypto.randomBytes(16).toString("hex");
+    await pool.query(`UPDATE users SET password_hash = $1, salt = $2 WHERE id = $3`, [hashPassword(password, salt), salt, row.id]);
   }
  
   return rowToUser(row);
@@ -188,33 +211,7 @@ export async function removeCompletedTask(userId: number, problemId: string): Pr
   return removed;
 }
 
-// Initialize the user_code_saves table
-export async function initCodeSavesTable() {
-  const pool = await getPool() as any;
-  await pool.query(`
-    CREATE TABLE IF NOT EXISTS user_code_saves (
-      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-      problem_id VARCHAR(50) NOT NULL,
-      code TEXT NOT NULL DEFAULT '',
-      updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-      PRIMARY KEY (user_id, problem_id)
-    )
-  `);
-}
 
-// Initialize the task_completions table (tracks when each task was completed)
-export async function initTaskCompletionsTable() {
-  const pool = await getPool() as any;
-  await pool.query(`
-    CREATE TABLE IF NOT EXISTS task_completions (
-      id SERIAL PRIMARY KEY,
-      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-      task_id VARCHAR(50) NOT NULL,
-      completed_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-      UNIQUE (user_id, task_id)
-    )
-  `);
-}
  
 // Get all task completions for the graph (ordered by time)
 export async function getAllCompletions(): Promise<{ user_id: number; username: string; task_id: string; completed_at: string }[]> {
@@ -252,4 +249,15 @@ export async function loadUserCode(userId: number, problemId: string): Promise<s
     return null;
   }
   return result.rows[0].code;
+}
+
+// Admin password reset. Admin accounts are env-controlled, so they are excluded.
+export async function setPassword(userId: number, password: string): Promise<boolean> {
+  const pool = await getPool() as any;
+  const salt = crypto.randomBytes(16).toString("hex");
+  const r = await pool.query(
+    `UPDATE users SET password_hash = $1, salt = $2 WHERE id = $3 AND is_admin = FALSE`,
+    [hashPassword(password, salt), salt, userId]
+  );
+  return (r.rowCount ?? 0) > 0;
 }

@@ -1,0 +1,34 @@
+---
+// Short version of TASK-AUTHORING.md, shown on the admin Tasks and Tests tabs.
+---
+
+<details class="authoring-tips">
+  <summary>Tips for writing fair tasks and tests</summary>
+  <ul>
+    <li><strong>Output is compared exactly.</strong> Only whitespace at the very end is ignored: a trailing space inside a line, or an extra blank line in the middle, makes correct solutions fail.</li>
+    <li><strong>Limits:</strong> 2 s and 256 MB per test, C++20 with <code>-O2</code>. State the input limits in the description (largest n, value range) so players can pick <code>long long</code> and a fast enough approach.</li>
+    <li><strong>One correct answer only.</strong> If several are possible, say which to print. For decimals, demand a format such as exactly 2 decimals.</li>
+    <li><strong>1 or 2 visible tests, then hidden ones</strong> for edge cases: smallest input, largest input (speed and overflow), negatives, duplicates.</li>
+    <li><strong>Tests run in alphabetical order of name:</strong> name them <code>01-sample</code>, <code>02-…</code>, <code>10-big</code>, and create them in that order.</li>
+    <li><strong>Data files</strong> sit next to the program: <code>ifstream in("data.csv");</code>. Visible tests' files are shown to players; hidden ones are not.</li>
+    <li><strong>Before the event,</strong> check each task with <em>Try a Solution</em> (Tests tab): a correct solution must be Accepted, a typical wrong one must fail. It gives nobody points.</li>
+  </ul>
+  <p class="tips-more">Full guide: <code>TASK-AUTHORING.md</code> in the project.</p>
+</details>
+
+<style>
+  .authoring-tips {
+    background: rgba(0, 133, 254, 0.07);
+    border: 1px solid rgba(0, 133, 254, 0.3);
+    border-radius: 10px;
+    padding: 10px 16px;
+    margin: 16px 0;
+    font-size: 0.9rem;
+    line-height: 1.5;
+  }
+  .authoring-tips summary { cursor: pointer; font-weight: 600; color: var(--beta-blue); }
+  .authoring-tips ul { margin: 10px 0 4px; padding-left: 20px; }
+  .authoring-tips li { margin-bottom: 6px; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }
+  .authoring-tips code { background: #0c1420; padding: 1px 5px; border-radius: 4px; font-size: 0.85em; }
+  .tips-more { color: var(--small-text); margin: 6px 0 0; font-size: 0.8rem; }
+</style>

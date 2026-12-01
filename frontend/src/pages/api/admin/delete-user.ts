@@ -1,6 +1,6 @@
 export const prerender = false;
  
-import { getCurrentUser } from "../../../lib/session";
+import { getCurrentUser, deleteUserSessions } from "../../../lib/session";
 import { deleteUser } from "../../../lib/users";
  
 export async function POST({ request }: { request: Request }) {
@@ -31,6 +31,7 @@ export async function POST({ request }: { request: Request }) {
   }
  
   const deleted = await deleteUser(userId);
+  if (deleted) await deleteUserSessions(userId);
  
   return new Response(
     JSON.stringify({ success: deleted }),

@@ -23,6 +23,10 @@ export async function POST({ request }: { request: Request }) {
     });
   }
  
+  if (code.length > 200_000) {
+    return new Response(JSON.stringify({ error: "Code too large" }), { status: 413, headers: { "Content-Type": "application/json" } });
+  }
+
   await initCodeSavesTable();
   await saveUserCode(user.id, problemId, code);
  

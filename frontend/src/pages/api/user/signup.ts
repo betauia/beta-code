@@ -1,10 +1,20 @@
 export const prerender = false;
  
 import { createUser, initUsersTable } from "../../../lib/users";
+import { rateLimit, tooMany } from "../../../lib/security";
+import { logError } from "../../../lib/log";
 import { createSession, createSessionCookie } from "../../../lib/session";
  
-export async function POST({ request }: { request: Request }) {
+const LIMIT_PER_IP = Number(process.env.SIGNUP_LIMIT_PER_IP) || 10;
+const LIMIT_TOTAL = Number(process.env.SIGNUP_LIMIT_TOTAL) || 300;
+
+export async function POST({ request, clientAddress }: { request: Request; clientAddress?: string }) {
   try {
+    // 10 signups per hour per IP (behind a proxy, make sure clientAddress is the real client)
+    // plus a global cap, since a spoofed X-Forwarded-For defeats the per-IP one
+    // (many players behind one shared address, e.g. a school network's NAT, count as one IP: raise SIGNUP_LIMIT_PER_IP)
+    if (!(await rateLimit(`signup:${clientAddress ?? ""}`, LIMIT_PER_IP, 3600)) || !(await rateLimit("signup:all", LIMIT_TOTAL, 3600))) return tooMany();
+
     // Ensure table exists
     await initUsersTable();
  
@@ -34,6 +44,10 @@ export async function POST({ request }: { request: Request }) {
       );
     }
     
+    if (password.length > 128) {
+      return new Response(JSON.stringify({ error: "Password too long" }), { status: 400, headers: { "Content-Type": "application/json" } });
+    }
+
     if (password.length < 6) {
       return new Response(
         JSON.stringify({ error: "Password must be at least 6 characters" }),
@@ -52,7 +66,7 @@ export async function POST({ request }: { request: Request }) {
     }
  
     // Create session and auto-login
-    const sessionId = createSession(user.id);
+    const sessionId = await createSession(user.id);
     const cookie = createSessionCookie(sessionId);
  
     return new Response(
@@ -73,7 +87,7 @@ export async function POST({ request }: { request: Request }) {
       }
     );
   } catch (err) {
-    console.error("Signup error:", err);
+    logError("signup", err);
     return new Response(
       JSON.stringify({ error: "Internal server error" }),
       { status: 500, headers: { "Content-Type": "application/json" } }
