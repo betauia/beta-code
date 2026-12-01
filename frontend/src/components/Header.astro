@@ -8,20 +8,21 @@ const { user } = Astro.props;
  
 <header class="site-header">
   <div class="header-left">
-    <a href="/"><img class="logo" src="/betaiconJustb.webp" alt="Beta-code logo"></a>
-    <h1 class="logo-name">
-      <a href="/" class="logo-name">eta-code</a>
-    </h1>
+    <!-- one link to the homepage (logo + name); not an <h1>, so each page keeps a single main heading -->
+    <a href="/" class="brand" aria-label="BETA-CODE, home">
+      <img class="logo" src="/betaiconJustb.webp" alt="" />
+      <span class="logo-name site-title">eta-code</span>
+    </a>
   </div>
-  <nav class="site-nav">
+  <nav class="site-nav" aria-label="Main">
     <a href="/">Home</a>
     <a href="/problems">Tasks</a>
     <a href="/leaderboard">Leaderboard</a>
     {user?.is_admin && <a href="/admin/players">Admin Panel</a>}
     {user ? (
       <span class="user-info">
-        <span class="username">{user.username}</span>
-        <button id="logoutBtn" class="logout-btn">Logout</button>
+        <a class="username" href="/account" title="Account">{user.username}</a>
+        <button id="logoutBtn" class="logout-btn" type="button">Logout</button>
       </span>
     ) : (
       <a href="/auth">Login</a>
@@ -50,6 +51,11 @@ const { user } = Astro.props;
   .username {
     color: var(--beta-blue);
     font-weight: 600;
+    text-decoration: none;
+  }
+
+  .username:hover {
+    text-decoration: underline;
   }
  
   .logout-btn {
@@ -71,5 +77,22 @@ const { user } = Astro.props;
   .logo-name {
     text-decoration: none;
     color: inherit; 
+  }
+
+  .brand {
+    display: flex;
+    align-items: center;
+    text-decoration: none;
+    color: inherit;
+  }
+
+  .site-title {
+    font-size: 2em;
+    margin: 10px 0 5px;
+    font-weight: 30;
+  }
+
+  @media (max-width: 700px) {
+    .site-title { font-size: 1.4rem; }
   }
 </style>

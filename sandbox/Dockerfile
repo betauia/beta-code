@@ -15,6 +15,9 @@ RUN g++ -std=c++20 -O2 -x c++-header /usr/local/include/pch.hpp -o /usr/local/in
 COPY run.sh /usr/local/bin/run.sh
 RUN sed -i 's/\r$//' /usr/local/bin/run.sh && chmod 755 /usr/local/bin/run.sh
 
+# No setuid/setgid binaries: nothing in the image can be used to gain privileges
+RUN find / -xdev -perm /6000 -type f -exec chmod a-s {} + 2>/dev/null || true
+
 # Create non-root user and drop privileges
 RUN useradd -m runner
 USER runner

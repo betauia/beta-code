@@ -1,0 +1,122 @@
+---
+export const prerender = false;
+
+import "../../styles/global.css";
+import { getCurrentUser } from "../../lib/session";
+import { recentSubmissions } from "../../lib/submissions";
+import Header from "../../components/Header.astro";
+import AdminNav from "../../components/AdminNav.astro";
+
+const user = await getCurrentUser(Astro.request);
+
+if (!user || !user.is_admin) {
+  return Astro.redirect("/");
+}
+
+const rows = await recentSubmissions({ limit: 500 });
+---
+
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <link rel="icon" type="x-icon" href="/betaiconJustb.webp" />
+    <meta name="viewport" content="width=device-width" />
+    <title>Submissions - Admin Panel - BETA-CODE</title>
+  </head>
+  <body>
+    <Header user={user} />
+
+    <main class="admin-page">
+      <div class="admin-intro">
+        <h1>Admin Panel</h1>
+        <p class="p-text">Every submission with its verdict. Use this to settle disputes or spot copied code.</p>
+      </div>
+
+      <AdminNav active="submissions" />
+
+      <div class="admin-card">
+        <div class="admin-toolbar">
+          <input type="search" id="sub-search" placeholder="Filter by player or task…" aria-label="Filter submissions" />
+          <select id="sub-verdict" aria-label="Filter by verdict">
+            <option value="">All results</option>
+            <option value="Accepted">Accepted</option>
+            <option value="bad">Not accepted</option>
+          </select>
+          <a class="export-link" href="/api/admin/export?type=submissions" download>Export CSV</a>
+          <span class="admin-summary" id="sub-summary"></span>
+        </div>
+
+        <table class="admin-table">
+          <thead>
+            <tr><th>Time</th><th>Player</th><th>Task</th><th>Result</th><th>Code</th></tr>
+          </thead>
+          <tbody>
+            {rows.map((s: any) => (
+              <tr data-q={`${s.username} ${s.task_name ?? ""} ${s.problem_id}`.toLowerCase()} data-verdict={s.verdict ?? ""}>
+                <td data-label="Time">{new Date(s.created_at).toLocaleString("en-GB")}</td>
+                <td data-label="Player">{s.username}</td>
+                <td data-label="Task">{s.task_name ?? `#${s.problem_id}`}</td>
+                <td data-label="Result" class={s.verdict === "Accepted" ? "verdict-ok" : s.verdict ? "verdict-bad" : ""}>{s.verdict ?? "Running…"}</td>
+                <td data-label="Code">
+                  <button class="view-code-btn" data-id={s.id} data-title={`${s.username} · ${s.task_name ?? "#" + s.problem_id} · ${s.verdict ?? "running"}`}>
+                    View ({s.code_length} chars)
+                  </button>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        <p class="no-match" id="sub-empty">{rows.length === 0 ? "No submissions yet." : "No submissions match."}</p>
+      </div>
+    </main>
+
+    <script>
+      import { showStatus, showCode } from '../../lib/admin-ui';
+
+      const search = document.getElementById('sub-search') as HTMLInputElement;
+      const verdict = document.getElementById('sub-verdict') as HTMLSelectElement;
+      const summary = document.getElementById('sub-summary');
+      const empty = document.getElementById('sub-empty');
+      const rows = Array.from(document.querySelectorAll<HTMLTableRowElement>('tbody tr[data-q]'));
+
+      function apply() {
+        const q = search.value.trim().toLowerCase();
+        let shown = 0;
+        for (const r of rows) {
+          const v = r.dataset.verdict ?? '';
+          const okVerdict = !verdict.value || (verdict.value === 'bad' ? v !== 'Accepted' : v === verdict.value);
+          const match = okVerdict && (!q || (r.dataset.q ?? '').includes(q));
+          r.hidden = !match;
+          if (match) shown++;
+        }
+        if (summary) summary.textContent = `${shown} of ${rows.length} submissions`;
+        if (empty) empty.style.display = shown === 0 ? 'block' : 'none';
+      }
+      search.addEventListener('input', apply);
+      verdict.addEventListener('change', apply);
+      apply();
+
+      document.querySelectorAll('.view-code-btn').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const res = await fetch('/api/admin/submission?id=' + btn.getAttribute('data-id'));
+          if (!res.ok) return showStatus('Could not load the code', true);
+          const data = await res.json();
+          await showCode(btn.getAttribute('data-title') ?? 'Submission', data.code);
+        });
+      });
+    </script>
+
+    <style>
+      .admin-page { max-width: 1100px; margin: 0 auto; padding: 32px 16px 64px; text-align: left; }
+      .admin-intro h1 { margin-bottom: 8px; }
+      .admin-card { background: #111b2b; border-radius: 0 16px 16px 16px; padding: 24px; box-shadow: 0 12px 24px rgba(0,0,0,.25); overflow-x: auto; margin-bottom: 24px; }
+      .admin-table { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
+      .admin-table th, .admin-table td { text-align: left; padding: 10px 8px; border-bottom: 1px solid #1f2b43; vertical-align: top; }
+      .admin-table th { color: var(--small-text); font-weight: 600; font-size: 0.85rem; text-transform: uppercase; letter-spacing: .04em; }
+      .view-code-btn { padding: 4px 10px; background: transparent; border: 1px solid var(--beta-blue, #2563eb); border-radius: 6px; color: var(--beta-blue, #2563eb); font-weight: 600; cursor: pointer; font-size: 0.8rem; }
+      .view-code-btn:hover { background: rgba(37, 99, 235, 0.15); }
+      .export-link { color: var(--beta-blue); text-decoration: none; font-size: 0.9rem; font-weight: 600; }
+      .export-link:hover { text-decoration: underline; }
+    </style>
+  </body>
+</html>

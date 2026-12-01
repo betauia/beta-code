@@ -5,7 +5,7 @@ import ProblemLayout from "../../layout/ProblemLayout.astro";
 import { initTasksTable, getTaskById, getTestsForTask } from "../../lib/tasks";
 import { hasCompetitionStarted } from "../../lib/settings";
  
-if (!hasCompetitionStarted()) {
+if (!await hasCompetitionStarted()) {
   return Astro.redirect("/");
 }
 
@@ -27,22 +27,10 @@ const dataFiles = [
   ).values(),
 ];
 ---
-<html lang="en">
-  <head>
-    <meta charset="utf-8" />
-    <link rel="icon" type="x-icon" href="/betaiconJustb.webp" />
-    <meta name="viewport" content="width=device-width" />
-    <title>Problem {id} - BETA-CODE</title>
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@400..900&display=swap" rel="stylesheet">
-  </head>
-</html>
-
-<ProblemLayout activeId={id}>
+<ProblemLayout activeId={id} title={`${problem?.name ?? `Problem ${id}`} - BETA-CODE`}>
   <section class="problem-page" data-problem-id={id} data-starter-code={starterCode} data-difficulty={difficulty}>
     <div class="problem-header">
-      <h1>Problem {id}</h1>
+      <h1>{problem?.name ?? `Problem ${id}`}</h1>
       {difficulty === "Easy" && <span class="type-tag easy-tag">Easy</span>}
       {difficulty === "Medium" && <span class="type-tag medium-tag">Medium</span>}
       {difficulty === "Hard" && <span class="type-tag hard-tag">Hard</span>}
@@ -55,14 +43,37 @@ const dataFiles = [
     <div class="code-box">
       <div class="code-box-header">
         <span class="language-label">C++</span>
+        <span id="saveStatus" class="save-status" role="status"></span>
       </div>
       <div id="editor-mount"></div>
     </div>
 
     <div class="actions">
       <button id="runBtn" type="button">Run</button>
+      <span class="run-hint">or press Ctrl+Enter in the editor</span>
     </div>
-    <div id="judgeResult" class="judge-result">Ready.</div>
+    <div id="judgeResult" class="judge-result" role="status" aria-live="polite">Ready.</div>
+
+    <details class="shortcuts">
+      <summary>Keyboard shortcuts</summary>
+      <dl>
+        <dt>Ctrl+Enter</dt><dd>Run</dd>
+        <dt>Ctrl+S</dt><dd>Save now (your code also saves by itself)</dd>
+        <dt>Tab / Shift+Tab</dt><dd>Indent / un-indent (works on selected lines)</dd>
+        <dt>Ctrl+/</dt><dd>Comment or uncomment lines</dd>
+        <dt>Alt+↑ / Alt+↓</dt><dd>Move line up / down</dd>
+        <dt>Shift+Alt+↑ / ↓</dt><dd>Copy line up / down</dd>
+        <dt>Ctrl+Shift+K</dt><dd>Delete line</dd>
+        <dt>Ctrl+D</dt><dd>Select the next match (multiple cursors)</dd>
+        <dt>Alt+click</dt><dd>Add a cursor</dd>
+        <dt>Ctrl+F / Ctrl+H</dt><dd>Find / find and replace</dd>
+        <dt>Ctrl+G</dt><dd>Go to line</dd>
+        <dt>Ctrl+Space</dt><dd>Show suggestions</dd>
+        <dt>Ctrl+Z / Ctrl+Y</dt><dd>Undo / redo</dd>
+        <dt>Esc, then Tab</dt><dd>Leave the editor with the keyboard</dd>
+      </dl>
+      <p class="shortcuts-mac">On a Mac, use Cmd instead of Ctrl and Option instead of Alt.</p>
+    </details>
 
     {dataFiles.length > 0 && (
       <div class="data-files">
@@ -86,21 +97,23 @@ const dataFiles = [
   </section>
 </ProblemLayout>
 
-<script type="module">
-  import { EditorState } from "https://esm.sh/@codemirror/state@6";
+<script>
+  // Bundled from npm (not loaded from a CDN at runtime): works with the site's Content Security Policy
+  // and on a venue network without internet access.
+  import { EditorState, EditorSelection, Transaction, Annotation } from "@codemirror/state";
   import {
     EditorView, keymap, lineNumbers, highlightActiveLine,
     highlightActiveLineGutter, drawSelection, rectangularSelection, crosshairCursor,
-  } from "https://esm.sh/@codemirror/view@6";
-  import { defaultKeymap, history, historyKeymap } from "https://esm.sh/@codemirror/commands@6";
-  import { cpp } from "https://esm.sh/@codemirror/lang-cpp@6";
-  import { oneDark } from "https://esm.sh/@codemirror/theme-one-dark@6";
-  import { bracketMatching, foldGutter, indentOnInput } from "https://esm.sh/@codemirror/language@6";
+  } from "@codemirror/view";
+  import { defaultKeymap, history, historyKeymap, indentMore, indentLess } from "@codemirror/commands";
+  import { cpp } from "@codemirror/lang-cpp";
+  import { oneDark } from "@codemirror/theme-one-dark";
+  import { bracketMatching, foldGutter, foldKeymap, indentOnInput, indentUnit } from "@codemirror/language";
   import {
     closeBrackets, autocompletion, closeBracketsKeymap, completionKeymap, acceptCompletion, completionStatus,
-  } from "https://esm.sh/@codemirror/autocomplete@6";
-  import { searchKeymap, highlightSelectionMatches } from "https://esm.sh/@codemirror/search@6";
-  import { lintKeymap } from "https://esm.sh/@codemirror/lint@6";
+  } from "@codemirror/autocomplete";
+  import { search, searchKeymap, highlightSelectionMatches, gotoLine, openSearchPanel } from "@codemirror/search";
+  import { lintKeymap } from "@codemirror/lint";
 
   // ── C++ completion data ──────────────────────────────────────────────────
   const K = (words) => words.map(w => ({ label: w, type: "keyword" }));
@@ -364,11 +377,12 @@ const dataFiles = [
     },
     ".cm-scroller": {
       overflow: "auto",
-      minHeight: "400px",
       maxHeight: "600px",
       lineHeight: "1.5",
     },
-    ".cm-content": { padding: "1rem", caretColor: "#d4d4d4" },
+    // The typing area itself fills the box, so clicking anywhere in it (even below short code)
+    // puts the cursor there, like in VS Code.
+    ".cm-content": { padding: "1rem", caretColor: "#d4d4d4", minHeight: "400px", boxSizing: "border-box" },
     ".cm-gutters": {
       backgroundColor: "#252526",
       borderRight: "1px solid #333",
@@ -412,6 +426,51 @@ const dataFiles = [
     },
   }, { dark: true });
 
+  // ── Keyboard: behave like VS Code ─────────────────────────────────────────
+  const TAB = 4; // indentation width, same as the starter code
+
+  // Tab inserts spaces, so "Escape, then Tab" leaves the editor (otherwise keyboard users would be trapped).
+  let escapedAt = 0;
+  const tabFocusEscape = EditorView.domEventHandlers({
+    keydown(event) {
+      if (event.key === "Escape") escapedAt = Date.now();
+      return false;
+    },
+  });
+  const leavingEditor = () => Date.now() - escapedAt < 2000;
+
+  // Tab: accept a suggestion; with code selected, indent those lines (never replace them);
+  // otherwise insert spaces up to the next tab stop, at every cursor.
+  function tabForward(view) {
+    if (leavingEditor()) return false;
+    if (completionStatus(view.state) === "active") return acceptCompletion(view);
+    if (view.state.selection.ranges.some((r) => !r.empty)) return indentMore(view);
+    view.dispatch(view.state.changeByRange((range) => {
+      const line = view.state.doc.lineAt(range.head);
+      const n = TAB - ((range.head - line.from) % TAB);
+      return {
+        changes: { from: range.head, insert: " ".repeat(n) },
+        range: EditorSelection.cursor(range.head + n),
+      };
+    }), { scrollIntoView: true, userEvent: "input" });
+    return true;
+  }
+
+  // Shift+Tab: un-indent the current line(s).
+  function tabBack(view) {
+    if (leavingEditor()) return false;
+    indentLess(view);
+    return true;
+  }
+
+  function runCode() {
+    if (!runBtn.disabled) runBtn.click();
+    return true;
+  }
+
+  // marks the transaction that loads the saved code, so loading it isn't treated as an edit
+  const loadedCode = Annotation.define();
+
   // ── Build editor ─────────────────────────────────────────────────────────
   const state = EditorState.create({
     doc: starterCode,
@@ -421,24 +480,42 @@ const dataFiles = [
       history(),
       foldGutter(),
       drawSelection(),
-      rectangularSelection(),
-      crosshairCursor(),
+      EditorState.allowMultipleSelections.of(true), // Ctrl+D, Alt+click, Ctrl+Shift+L
+      EditorState.tabSize.of(TAB),
+      indentUnit.of(" ".repeat(TAB)),                // Enter, }, Ctrl+] and Backspace all use 4 spaces
+      EditorView.clickAddsSelectionRange.of((e) => e.altKey || e.ctrlKey || e.metaKey), // Alt+click like VS Code
+      rectangularSelection({ eventFilter: (e) => e.altKey && e.shiftKey }),            // Shift+Alt+drag: column select
+      crosshairCursor({ key: "Alt" }),
       indentOnInput(),
       bracketMatching(),
       closeBrackets(),
       autocompletion({ override: [cppCompletionSource], activateOnTyping: true }),
       highlightActiveLine(),
       highlightSelectionMatches(),
+      search({ top: true }),
       cpp(),
       oneDark,
       editorTheme,
+      tabFocusEscape,
+      EditorView.contentAttributes.of({
+        "aria-label": "C++ code editor. Press Control+Enter to run. Press Escape then Tab to leave the editor.",
+      }),
+      EditorView.updateListener.of((update) => {
+        if (update.docChanged && !update.transactions.every((t) => t.annotation(loadedCode))) onEdit();
+      }),
+      // Order matters: the first binding that handles a key wins.
       keymap.of([
-        { key: "Tab", run: (view) => { if (completionStatus(view.state) !== null) return acceptCompletion(view); const { from, to } = view.state.selection.main; view.dispatch({ changes: { from, to, insert: "    " }, selection: { anchor: from + 4 } }); return true; } },
+        { key: "Mod-Enter", run: runCode },
+        { key: "Mod-s", run: () => { saveNow(); return true; }, preventDefault: true },
+        { key: "Tab", run: tabForward, shift: tabBack },
+        { key: "Mod-g", run: gotoLine, preventDefault: true },          // VS Code: go to line
+        { key: "Mod-h", run: openSearchPanel, preventDefault: true },   // VS Code: find and replace
         ...closeBracketsKeymap,
-        ...defaultKeymap,
-        ...searchKeymap,
-        ...historyKeymap,
-        ...completionKeymap,
+        ...completionKeymap, // before the defaults, so Enter accepts a suggestion
+        ...searchKeymap,     // Ctrl+F, F3, Ctrl+D, Ctrl+Shift+L
+        ...foldKeymap,       // Ctrl+Shift+[ and ]
+        ...defaultKeymap,    // Ctrl+/, Alt+Up/Down, Shift+Alt+Up/Down, Ctrl+Shift+K, Ctrl+[ / ], Home
+        ...historyKeymap,    // Ctrl+Z, Ctrl+Y, Ctrl+Shift+Z
         ...lintKeymap,
       ]),
     ],
@@ -446,34 +523,83 @@ const dataFiles = [
 
   const view = new EditorView({ state, parent: mountEl });
 
-   // ── Load saved code for this player (if any) ───────────────────────────
-  try {
-    const loadRes = await fetch(`/api/problems/load-code?problemId=${encodeURIComponent(problemId)}`);
-    if (loadRes.ok) {
-      const { code } = await loadRes.json();
-      if (code !== null && code !== undefined) {
-        view.dispatch({
-          changes: { from: 0, to: view.state.doc.length, insert: code },
-        });
+  // ── Saving: every change is saved shortly after you stop typing, and when you leave the page ──
+  const saveStatus = root.querySelector("#saveStatus");
+  let saveTimer = null;
+  let dirty = false;
+  let userEdited = false;
+  let canSave = true;
+
+  function setStatus(text) {
+    if (saveStatus) saveStatus.textContent = text;
+  }
+
+  function onEdit() {
+    userEdited = true;
+    dirty = true;
+    if (!canSave) return;
+    setStatus("Unsaved changes");
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(saveNow, 800);
+  }
+
+  async function saveNow({ leaving = false } = {}) {
+    clearTimeout(saveTimer);
+    if (!dirty || !canSave) return;
+    dirty = false;
+    if (!leaving) setStatus("Saving…");
+    try {
+      const res = await fetch("/api/problems/save-code", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ problemId, code: view.state.doc.toString() }),
+        keepalive: leaving, // lets the request finish while the page closes
+      });
+      if (res.status === 401) {
+        canSave = false;
+        setStatus("Log in to save your code");
+      } else if (!res.ok) {
+        dirty = true;
+        setStatus("Not saved, will retry");
+        saveTimer = setTimeout(saveNow, 5000);
+      } else if (!leaving) {
+        setStatus("Saved");
+      }
+    } catch {
+      dirty = true;
+      if (!leaving) {
+        setStatus("Not saved, will retry");
+        saveTimer = setTimeout(saveNow, 5000);
       }
     }
-  } catch (_) { /* not logged in or network error – keep starter code */ }
- 
-  // ── Auto-save code on change (debounced) ───────────────────────────────
-  let saveTimer = null;
-  function scheduleSave() {
-    if (saveTimer) clearTimeout(saveTimer);
-    saveTimer = setTimeout(() => {
-      fetch("/api/problems/save-code", {
-        method:  "POST",
-        headers: { "Content-Type": "application/json" },
-        body:    JSON.stringify({ problemId, code: view.state.doc.toString() }),
-      }).catch(() => {});
-    }, 1000);
   }
- 
-  view.dom.addEventListener("keyup", scheduleSave);
-  view.dom.addEventListener("input", scheduleSave);
+
+  // switching tabs, closing the page or clicking to another task
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") saveNow({ leaving: true }); });
+  window.addEventListener("pagehide", () => saveNow({ leaving: true }));
+
+  // ── Load saved code for this player (if any) ───────────────────────────
+  (async () => {
+    try {
+      const loadRes = await fetch(`/api/problems/load-code?problemId=${encodeURIComponent(problemId)}`);
+      if (loadRes.status === 401) {
+        canSave = false;
+        setStatus("Log in to save your code");
+        return;
+      }
+      if (loadRes.ok) {
+        const { code } = await loadRes.json();
+        // never overwrite what the player already started typing
+        if (code !== null && code !== undefined && !userEdited) {
+          view.dispatch({
+            changes: { from: 0, to: view.state.doc.length, insert: code },
+            annotations: [loadedCode.of(true), Transaction.addToHistory.of(false)], // Ctrl+Z won't undo the load
+          });
+          setStatus("Saved");
+        }
+      }
+    } catch (_) { /* network error: keep the starter code */ }
+  })();
   
   // ── Helpers ──────────────────────────────────────────────────────────────
   const getCode = () => view.state.doc.toString();
@@ -531,20 +657,13 @@ const dataFiles = [
           if (result.failedTest) details  = `Exceeded time limit on test: ${result.failedTest}`;
           if (result.input)      details += `\n\n--- Input ---\n${result.input}`;
         } else if (verdict === "Wrong Answer" && result.tests) {
-          const visibleTests = result.tests.filter((t) => t.name !== "hidden");
-          const hiddenTests  = result.tests.filter((t) => t.name === "hidden");
-
-          for (const t of visibleTests) {
-            const status = t.status === "OK" ? "✅ Passed" : "❌ Failed";
-            details += `\n--- Test: ${t.name} (${status}) ---`;
-            details += `\nInput:\n${t.input ?? ""}`;
-            details += `\nExpected:\n${t.expected ?? ""}`;
-            details += `\nYour Output:\n${t.output ?? ""}\n`;
-          }
-
-          if (hiddenTests.length) {
-            const hiddenPassed = hiddenTests.every((t) => t.status === "OK");
-            details += `\n--- Hidden Test ---\n${hiddenPassed ? "✅ Passed" : "❌ Failed"}`;
+          const failed = result.tests.find((t) => t.status === "WA");
+          if (failed && failed.name !== "hidden") {
+            details += `\n--- Input ---\n${failed.input ?? ""}`;
+            details += `\n--- Expected ---\n${failed.expected ?? ""}\n`;
+            details += `\n--- Your Output ---\n${failed.output ?? ""}`;
+          } else if (failed) {
+            details = "Failed on a hidden test.";
           }
         }
 
@@ -619,6 +738,28 @@ const dataFiles = [
     border-bottom: 1px solid #333;
   }
 
+  .save-status {
+    font-family: system-ui, sans-serif;
+    font-size: 0.75rem;
+    color: #8a94a6;
+  }
+
+  .shortcuts {
+    font-size: 0.85rem;
+    color: var(--small-text);
+  }
+  .shortcuts summary { cursor: pointer; }
+  .shortcuts dl {
+    display: grid;
+    grid-template-columns: max-content 1fr;
+    gap: 4px 16px;
+    margin: 10px 0 4px;
+    font-family: system-ui, sans-serif;
+  }
+  .shortcuts dt { color: var(--text-color); font-family: "JetBrains Mono", "Consolas", monospace; }
+  .shortcuts dd { margin: 0; }
+  .shortcuts-mac { margin: 6px 0 0; font-size: 0.8rem; font-family: system-ui, sans-serif; }
+
   .language-label {
     font-family: "Segoe UI", system-ui, sans-serif;
     font-size: 0.85rem;
@@ -637,7 +778,8 @@ const dataFiles = [
     font-size: 0.9em;
   }
 
-  .actions { display: flex; align-items: center; }
+  .actions { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+  .run-hint { color: #8a94a6; font-size: 0.8rem; }
 
   .data-files { display: flex; flex-direction: column; gap: 0.75rem; }
 

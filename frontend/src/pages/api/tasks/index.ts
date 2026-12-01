@@ -7,7 +7,7 @@ import { hasCompetitionStarted } from "../../../lib/settings";
 // GET /api/tasks?id=N — get a single task
 export async function GET({ request }: { request: Request }) {
   await initTasksTable();
-  if (!hasCompetitionStarted()) {
+  if (!await hasCompetitionStarted()) {
     return new Response(JSON.stringify({ error: "Competition has not started yet" }), { status: 403 });
   }
 

@@ -1,27 +1,22 @@
 export const prerender = false;
 
-import crypto from "node:crypto";
+import { timingSafeEqual } from "node:crypto";
 import { initTasksTable, getTestsForTask } from "../../../lib/tasks";
 
-const RUNNER_SECRET = import.meta.env.RUNNER_SECRET || process.env.RUNNER_SECRET || "";
+const RUNNER_SECRET = process.env.RUNNER_SECRET || import.meta.env.RUNNER_SECRET || "";
 
-function timingSafeEqual(a: string, b: string): boolean {
-  const bufA = Buffer.from(a);
-  const bufB = Buffer.from(b);
-  if (bufA.length !== bufB.length) return false;
-  return crypto.timingSafeEqual(bufA, bufB);
-}
-
-// Internal endpoint used by the runner to fetch test cases for a task,
-// including hidden tests' expected output — must never be reachable
-// without a valid shared secret, even if RUNNER_SECRET isn't configured.
+// Internal endpoint used by the runner to fetch test cases for a task.
 // GET /api/tasks/tests?taskId=N
+// Protected by a shared secret passed via the Authorization header.
 export async function GET({ request }: { request: Request }) {
+  // Fail closed: without a configured secret nobody can read the (hidden) test cases.
   const auth = request.headers.get("authorization") ?? "";
-  if (!RUNNER_SECRET || !timingSafeEqual(auth, `Bearer ${RUNNER_SECRET}`)) {
+  const expected = `Bearer ${RUNNER_SECRET}`;
+  const same = auth.length === expected.length && timingSafeEqual(Buffer.from(auth), Buffer.from(expected));
+  if (!RUNNER_SECRET || !same) {
     return new Response(JSON.stringify({ error: "Forbidden" }), { status: 403 });
   }
-
+  
   await initTasksTable();
 
   const url = new URL(request.url);

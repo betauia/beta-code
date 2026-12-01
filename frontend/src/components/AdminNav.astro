@@ -1,18 +1,53 @@
 ---
 interface Props {
-  active: "players" | "tasks" | "tests" | "settings";
+  active: "players" | "tasks" | "tests" | "settings" | "audit" | "submissions";
 }
  
+import "../styles/admin.css";
+import { getCompetitionStart, getCompetitionEnd } from "../lib/settings";
+
 const { active } = Astro.props;
+const compStart = await getCompetitionStart();
+const compEnd = await getCompetitionEnd();
 ---
  
+<div id="comp-banner" class="comp-banner" data-start={compStart ?? ""} data-end={compEnd ?? ""} role="status"></div>
+
 <div class="admin-nav">
   <a href="/admin/players" class:list={["admin-nav-link", { active: active === "players" }]}>Players</a>
   <a href="/admin/tasks" class:list={["admin-nav-link", { active: active === "tasks" }]}>Tasks</a>
   <a href="/admin/tests" class:list={["admin-nav-link", { active: active === "tests" }]}>Tests</a>
+  <a href="/admin/submissions" class:list={["admin-nav-link", { active: active === "submissions" }]}>Submissions</a>
   <a href="/admin/settings" class:list={["admin-nav-link", { active: active === "settings" }]}>Settings</a>
+  <a href="/admin/audit" class:list={["admin-nav-link", { active: active === "audit" }]}>Audit</a>
 </div>
  
+<script>
+  // Live competition status above the tabs, in the admin's own timezone.
+  const banner = document.getElementById('comp-banner');
+  const fmt = (ms: number) => {
+    const s = Math.max(0, Math.floor(ms / 1000));
+    const d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600), m = Math.floor((s % 3600) / 60);
+    return d > 0 ? `${d}d ${h}h` : h > 0 ? `${h}h ${m}m` : `${m}m ${s % 60}s`;
+  };
+  const at = (iso: string) => new Date(iso).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' });
+  function tick() {
+    if (!banner) return;
+    const start = banner.dataset.start ? Date.parse(banner.dataset.start) : null;
+    const end = banner.dataset.end ? Date.parse(banner.dataset.end) : null;
+    const now = Date.now();
+    let text: string, state: string;
+    if (start && now < start) { text = `Competition starts in ${fmt(start - now)} (${at(banner.dataset.start!)})`; state = 'soon'; }
+    else if (end && now >= end) { text = `Competition ended ${at(banner.dataset.end!)}`; state = 'ended'; }
+    else if (end) { text = `Competition is running, ends in ${fmt(end - now)} (${at(banner.dataset.end!)})`; state = 'live'; }
+    else { text = start ? 'Competition is running (no end time set)' : 'No schedule set: players can submit right now'; state = start ? 'live' : 'open'; }
+    banner.textContent = text;
+    banner.className = 'comp-banner comp-' + state;
+  }
+  tick();
+  setInterval(tick, 1000);
+</script>
+
 <style>
   .admin-nav {
     display: flex;
@@ -48,4 +83,18 @@ const { active } = Astro.props;
     border-bottom: 1px solid #111b2b;
     margin-bottom: -1px;
   }
+
+  .comp-banner {
+    padding: 8px 14px;
+    border-radius: 8px;
+    font-size: 0.9rem;
+    font-weight: 600;
+    margin-top: 16px;
+    border: 1px solid transparent;
+    min-height: 1.2em;
+  }
+  .comp-soon { background: rgba(255, 174, 0, 0.1); border-color: rgba(255, 174, 0, 0.35); color: #ffc24d; }
+  .comp-live { background: rgba(80, 255, 120, 0.1); border-color: rgba(80, 255, 120, 0.4); color: #6bff6b; }
+  .comp-ended { background: rgba(255, 80, 80, 0.1); border-color: rgba(255, 80, 80, 0.4); color: #ff8a8a; }
+  .comp-open { background: rgba(0, 133, 254, 0.1); border-color: rgba(0, 133, 254, 0.4); color: var(--beta-blue); }
 </style>

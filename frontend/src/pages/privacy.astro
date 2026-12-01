@@ -1,0 +1,78 @@
+---
+export const prerender = false;
+
+import "../styles/global.css";
+import { getCurrentUser } from "../lib/session";
+import Header from "../components/Header.astro";
+
+const user = await getCurrentUser(Astro.request);
+// Optional: who players can contact about their data (an email address or a name), set by the organizers.
+const contact = process.env.PRIVACY_CONTACT || import.meta.env.PRIVACY_CONTACT || "";
+---
+
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <link rel="icon" type="x-icon" href="/betaiconJustb.webp" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Privacy - BETA-CODE</title>
+  </head>
+  <body>
+    <Header user={user} />
+    <main class="privacy-page">
+      <h1>Privacy</h1>
+      <p class="p-text">What this competition site stores about you, why, and for how long.</p>
+
+      <h2>What we store</h2>
+      <ul>
+        <li><strong>Your account:</strong> your username and a scrambled (hashed) version of your password. We never store the password itself and cannot read it.</li>
+        <li><strong>Your code and results:</strong> every solution you submit, its result (for example Accepted or Wrong Answer) and when you submitted it, plus the draft code the editor saves while you type.</li>
+        <li><strong>Your score:</strong> which tasks you solved and when.</li>
+        <li><strong>Short-lived security records:</strong> to slow down password guessing and spam, the server counts recent login attempts, signups and submissions, partly by network (IP) address. These counters are deleted automatically after 15 minutes to an hour, and are not kept in the database.</li>
+      </ul>
+
+      <h2>Why</h2>
+      <p>Only to run this competition: to let you log in, judge your solutions, keep your progress, and show the leaderboard. Nothing is used for advertising or sold, and nothing is shared with other companies.</p>
+
+      <h2>Who can see it</h2>
+      <ul>
+        <li><strong>Everyone visiting the leaderboard</strong> can see your username, your points, how many tasks you solved and when you solved them.</li>
+        <li><strong>The organizers</strong> can see your submitted code and results, for example to settle disputes or to check that solutions are your own.</li>
+        <li>Other players cannot see your code.</li>
+      </ul>
+
+      <h2>Cookies</h2>
+      <p>The site uses one cookie, which keeps you logged in for up to 24 hours. It is needed for the site to work. There are no tracking or advertising cookies, and the site does not load anything from other websites (fonts and scripts are served by the site itself).</p>
+
+      <h2>How long we keep it</h2>
+      <p>Your data is kept for as long as the organizers run the competition site. Backups of the database are kept for up to 7 days. The server's own hosting (for example its web proxy) may keep its usual technical logs; ask the organizers if you want to know more.</p>
+
+      <h2>Deleting your data</h2>
+      <p>
+        Ask the organizers to delete your account. Deleting it removes your username, password, submitted and saved code and your results from the site straight away; old backups disappear within 7 days.
+      </p>
+
+      <h2>Contact</h2>
+      <p>
+        The organizers running this event are responsible for this data.
+        {contact ? <span> Contact: <strong>{contact}</strong>.</span> : <span> Contact them through the event's usual channels.</span>}
+      </p>
+    </main>
+
+    <style>
+      .privacy-page {
+        max-width: 760px;
+        margin: 0 auto;
+        padding: 32px 16px 64px;
+        text-align: left;
+        line-height: 1.6;
+      }
+      .privacy-page h2 { margin-top: 32px; font-size: 1.15rem; }
+      .privacy-page li { margin-bottom: 8px; color: var(--text-color); }
+      .privacy-page p { color: var(--text-color); }
+      .privacy-page .p-text { color: var(--small-text); }
+      /* the display font is hard to read in long text */
+      .privacy-page p, .privacy-page li { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }
+    </style>
+  </body>
+</html>

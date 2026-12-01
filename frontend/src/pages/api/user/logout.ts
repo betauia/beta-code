@@ -11,7 +11,7 @@ export async function POST({ request }: { request: Request }) {
   const sessionId = getSessionIdFromCookies(cookieHeader);
  
   if (sessionId) {
-    deleteSession(sessionId);
+    await deleteSession(sessionId);
   }
  
   return new Response(

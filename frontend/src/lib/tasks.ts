@@ -1,5 +1,7 @@
-import { access, mkdir, readFile, writeFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import path from "node:path";
+import { getPool } from "./db";
+import { migrate } from "./migrate";
 import { problems } from "../data/problems";
 
 export interface Task {
@@ -25,100 +27,75 @@ export interface TaskTest {
   created_at: Date;
 }
 
-type SerializedTask = Omit<Task, "created_at"> & { created_at: string };
-type SerializedTaskTest = Omit<TaskTest, "created_at"> & { created_at: string };
+const db = async () => (await getPool()) as any;
 
-const tasksStorePath = path.resolve(process.cwd(), "src/data/tasks-store.json");
-const testsStorePath = path.resolve(process.cwd(), "src/data/tests-store.json");
+// Tasks and tests live in Postgres (tables `tasks`, `tests`; see migrate.ts).
+// The first run imports the old JSON files (or the built-in problems) once.
+let ready: Promise<void> | null = null;
+export function initTasksTable(): Promise<void> {
+  return (ready ??= (async () => {
+    await migrate();
+    const pool = await db();
+    const done = await pool.query(`SELECT 1 FROM settings WHERE key = 'tasks_imported'`);
+    if (done.rowCount) return;
 
-function fromSerializedTask(task: SerializedTask): Task {
-  return { ...task, created_at: new Date(task.created_at) };
-}
+    const read = async (file: string) => {
+      try { return JSON.parse(await readFile(path.resolve(process.cwd(), "src/data", file), "utf8")); } catch { return null; }
+    };
+    const tasksJson = await read("tasks-store.json");
+    const testsJson = await read("tests-store.json");
+    const oldTasks: any[] = (Array.isArray(tasksJson) ? tasksJson : tasksJson?.tasks) ?? [];
+    const oldTests: any[] = (Array.isArray(testsJson) ? testsJson : testsJson?.tests) ?? [];
+    const seed = oldTasks.length
+      ? oldTasks
+      : problems.map((p) => ({ id: Number(p.id), name: p.title, description: p.description, code_preview: p.starterCode, points: p.points, type: p.type, difficulty: p.difficulty }));
 
-function fromSerializedTest(test: SerializedTaskTest): TaskTest {
-  return { ...test, created_at: new Date(test.created_at) };
-}
-
-function toSerializedTask(task: Task): SerializedTask {
-  return { ...task, created_at: task.created_at.toISOString() };
-}
-
-function toSerializedTest(test: TaskTest): SerializedTaskTest {
-  return { ...test, created_at: test.created_at.toISOString() };
-}
-
-function toDefaultTasks(): SerializedTask[] {
-  const now = new Date().toISOString();
-  return problems.map((p) => ({
-    id: Number(p.id),
-    name: p.title,
-    description: p.description,
-    code_preview: p.starterCode,
-    points: p.points,
-    type: p.type,
-    difficulty: p.difficulty,
-    created_at: now,
-  }));
-}
-
-
-async function readTasksStore(): Promise<SerializedTask[]> {
-  const raw = await readFile(tasksStorePath, "utf8");
-  const parsed = JSON.parse(raw) as { tasks?: SerializedTask[] } | SerializedTask[];
-  if (Array.isArray(parsed)) return parsed;
-  return Array.isArray(parsed.tasks) ? parsed.tasks : [];
-}
-
-async function readTestsStore(): Promise<SerializedTaskTest[]> {
-  const raw = await readFile(testsStorePath, "utf8");
-  const parsed = JSON.parse(raw) as { tests?: SerializedTaskTest[] } | SerializedTaskTest[];
-  if (Array.isArray(parsed)) return parsed;
-  return Array.isArray(parsed.tests) ? parsed.tests : [];
-}
-
-async function writeTasksStore(tasks: SerializedTask[]) {
-  await writeFile(tasksStorePath, JSON.stringify({ tasks }, null, 2) + "\n", "utf8");
-}
-
-async function writeTestsStore(tests: SerializedTaskTest[]) {
-  await writeFile(testsStorePath, JSON.stringify({ tests }, null, 2) + "\n", "utf8");
-}
-
-export async function initTasksTable() {
-  await mkdir(path.dirname(tasksStorePath), { recursive: true });
-
-  try {
-    await access(tasksStorePath);
-  } catch {
-    await writeTasksStore(toDefaultTasks());
-  }
-
-  try {
-    await access(testsStorePath);
-  } catch {
-    await writeTestsStore([]);
-  }
-
-  const tasks = await readTasksStore();
-  if (!Array.isArray(tasks) || tasks.length === 0) {
-    await writeTasksStore(toDefaultTasks());
-  }
-
-  const tests = await readTestsStore();
-  if (!Array.isArray(tests) || tests.length === 0) {
-    await writeTestsStore([]);
-  }
+    const c = await pool.connect();
+    try {
+      await c.query("BEGIN");
+      // guard against two instances importing at once
+      await c.query("SELECT pg_advisory_xact_lock(727275)");
+      if (!(await c.query(`SELECT 1 FROM settings WHERE key = 'tasks_imported'`)).rowCount) {
+        // Leftovers from an older, abandoned DB-backed version would collide with the JSON ids.
+        // The JSON files were the live data, so keep the old rows in *_legacy_backup tables and start clean.
+        if ((await c.query(`SELECT 1 FROM tasks LIMIT 1`)).rowCount) {
+          await c.query(`CREATE TABLE IF NOT EXISTS tasks_legacy_backup AS SELECT * FROM tasks`);
+          await c.query(`CREATE TABLE IF NOT EXISTS tests_legacy_backup AS SELECT * FROM tests`);
+          await c.query(`DELETE FROM tasks`);
+        }
+        for (const t of seed) {
+          await c.query(
+            `INSERT INTO tasks (id, name, description, code_preview, points, type, difficulty) VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT DO NOTHING`,
+            [t.id, t.name, t.description ?? "", t.code_preview ?? "", t.points ?? 50, t.type === "fix" ? "fix" : "solve", t.difficulty ?? "Easy"]
+          );
+        }
+        for (const t of oldTests) {
+          await c.query(
+            `INSERT INTO tests (id, task_id, name, input, expected_output, is_hidden, data_file_name, data_file_content)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT DO NOTHING`,
+            [t.id, t.task_id, t.name, t.input ?? "", t.expected_output ?? "", !!t.is_hidden, t.data_file_name ?? null, t.data_file_content ?? null]
+          );
+        }
+        await c.query(`SELECT setval(pg_get_serial_sequence('tasks','id'), GREATEST((SELECT COALESCE(MAX(id),0) FROM tasks), 1))`);
+        await c.query(`SELECT setval(pg_get_serial_sequence('tests','id'), GREATEST((SELECT COALESCE(MAX(id),0) FROM tests), 1))`);
+        await c.query(`INSERT INTO settings (key, value) VALUES ('tasks_imported', now()::text)`);
+      }
+      await c.query("COMMIT");
+    } catch (e) {
+      await c.query("ROLLBACK");
+      throw e;
+    } finally {
+      c.release();
+    }
+  })().catch((e) => { ready = null; throw e; }));
 }
 
 export async function getAllTasks(): Promise<Task[]> {
-  const tasks = await readTasksStore();
-  return tasks.map(fromSerializedTask).sort((a, b) => a.id - b.id);
+  return (await (await db()).query(`SELECT * FROM tasks ORDER BY id`)).rows;
 }
 
 export async function getTaskById(id: number): Promise<Task | null> {
-  const tasks = await readTasksStore();
-  const found = tasks.find((task) => task.id === id);
-  return found ? fromSerializedTask(found) : null;
+  return (await (await db()).query(`SELECT * FROM tasks WHERE id = $1`, [id])).rows[0] ?? null;
 }
 
 export async function createTask(data: {
@@ -129,63 +106,34 @@ export async function createTask(data: {
   type: "solve" | "fix";
   difficulty: string;
 }): Promise<Task> {
-  const tasks = await readTasksStore();
-  const nextId = tasks.reduce((max, task) => Math.max(max, task.id), 0) + 1;
-  const task: Task = {
-    id: nextId,
-    name: data.name,
-    description: data.description,
-    code_preview: data.code_preview,
-    points: data.points,
-    type: data.type,
-    difficulty: data.difficulty,
-    created_at: new Date(),
-  };
-
-  tasks.push(toSerializedTask(task));
-  await writeTasksStore(tasks);
-  return task;
+  const r = await (await db()).query(
+    `INSERT INTO tasks (name, description, code_preview, points, type, difficulty) VALUES ($1,$2,$3,$4,$5,$6) RETURNING *`,
+    [data.name, data.description, data.code_preview, data.points, data.type, data.difficulty]
+  );
+  return r.rows[0];
 }
 
 export async function updateTask(
   id: number,
   data: Partial<Pick<Task, "name" | "description" | "code_preview" | "points" | "type" | "difficulty">>
 ): Promise<Task | null> {
-  const tasks = await readTasksStore();
-  const task = tasks.find((entry) => entry.id === id);
-  if (!task) return null;
-
-  if (data.name !== undefined) task.name = data.name;
-  if (data.description !== undefined) task.description = data.description;
-  if (data.code_preview !== undefined) task.code_preview = data.code_preview;
-  if (data.points !== undefined) task.points = data.points;
-  if (data.type !== undefined) task.type = data.type;
-  if (data.difficulty !== undefined) task.difficulty = data.difficulty;
-
-  await writeTasksStore(tasks);
-  return fromSerializedTask(task);
+  const r = await (await db()).query(
+    `UPDATE tasks SET
+       name = COALESCE($2, name), description = COALESCE($3, description), code_preview = COALESCE($4, code_preview),
+       points = COALESCE($5, points), type = COALESCE($6, type), difficulty = COALESCE($7, difficulty)
+     WHERE id = $1 RETURNING *`,
+    [id, data.name ?? null, data.description ?? null, data.code_preview ?? null, data.points ?? null, data.type ?? null, data.difficulty ?? null]
+  );
+  return r.rows[0] ?? null;
 }
 
+// Tests are removed with the task (ON DELETE CASCADE).
 export async function deleteTask(id: number): Promise<boolean> {
-  const tasks = await readTasksStore();
-  const initialTasks = tasks.length;
-  const filteredTasks = tasks.filter((task) => task.id !== id);
-  if (filteredTasks.length === initialTasks) return false;
-
-  const tests = await readTestsStore();
-  const filteredTests = tests.filter((test) => test.task_id !== id);
-
-  await writeTasksStore(filteredTasks);
-  await writeTestsStore(filteredTests);
-  return true;
+  return ((await (await db()).query(`DELETE FROM tasks WHERE id = $1`, [id])).rowCount ?? 0) > 0;
 }
 
 export async function getTestsForTask(taskId: number): Promise<TaskTest[]> {
-  const tests = await readTestsStore();
-  return tests
-    .filter((test) => test.task_id === taskId)
-    .map(fromSerializedTest)
-    .sort((a, b) => a.id - b.id);
+  return (await (await db()).query(`SELECT * FROM tests WHERE task_id = $1 ORDER BY id`, [taskId])).rows;
 }
 
 export async function createTest(data: {
@@ -197,51 +145,33 @@ export async function createTest(data: {
   data_file_name?: string | null;
   data_file_content?: string | null;
 }): Promise<TaskTest> {
-  const tests = await readTestsStore();
-  const nextId = tests.reduce((max, test) => Math.max(max, test.id), 0) + 1;
-
-  const test: TaskTest = {
-    id: nextId,
-    task_id: data.task_id,
-    name: data.name,
-    input: data.input,
-    expected_output: data.expected_output,
-    is_hidden: data.is_hidden,
-    data_file_name: data.data_file_name ?? null,
-    data_file_content: data.data_file_content ?? null,
-    created_at: new Date(),
-  };
-
-  tests.push(toSerializedTest(test));
-  await writeTestsStore(tests);
-  return test;
+  const r = await (await db()).query(
+    `INSERT INTO tests (task_id, name, input, expected_output, is_hidden, data_file_name, data_file_content)
+     VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING *`,
+    [data.task_id, data.name, data.input, data.expected_output, data.is_hidden, data.data_file_name ?? null, data.data_file_content ?? null]
+  );
+  return r.rows[0];
 }
 
 export async function updateTest(
   id: number,
   data: Partial<Pick<TaskTest, "name" | "input" | "expected_output" | "is_hidden" | "data_file_name" | "data_file_content">>
 ): Promise<TaskTest | null> {
-  const tests = await readTestsStore();
-  const test = tests.find((entry) => entry.id === id);
-  if (!test) return null;
-
-  if (data.name !== undefined) test.name = data.name;
-  if (data.input !== undefined) test.input = data.input;
-  if (data.expected_output !== undefined) test.expected_output = data.expected_output;
-  if (data.is_hidden !== undefined) test.is_hidden = data.is_hidden;
-  if (data.data_file_name !== undefined) test.data_file_name = data.data_file_name;
-  if (data.data_file_content !== undefined) test.data_file_content = data.data_file_content;
-
-  await writeTestsStore(tests);
-  return fromSerializedTest(test);
+  // data_file_* may legitimately be set to null, so they are written as given when present.
+  const has = (k: keyof typeof data) => k in data;
+  const r = await (await db()).query(
+    `UPDATE tests SET
+       name = COALESCE($2, name), input = COALESCE($3, input), expected_output = COALESCE($4, expected_output),
+       is_hidden = COALESCE($5, is_hidden),
+       data_file_name = CASE WHEN $6 THEN $7 ELSE data_file_name END,
+       data_file_content = CASE WHEN $8 THEN $9 ELSE data_file_content END
+     WHERE id = $1 RETURNING *`,
+    [id, data.name ?? null, data.input ?? null, data.expected_output ?? null, data.is_hidden ?? null,
+     has("data_file_name"), data.data_file_name ?? null, has("data_file_content"), data.data_file_content ?? null]
+  );
+  return r.rows[0] ?? null;
 }
 
 export async function deleteTest(id: number): Promise<boolean> {
-  const tests = await readTestsStore();
-  const initialLength = tests.length;
-  const filtered = tests.filter((test) => test.id !== id);
-  if (filtered.length === initialLength) return false;
-
-  await writeTestsStore(filtered);
-  return true;
+  return ((await (await db()).query(`DELETE FROM tests WHERE id = $1`, [id])).rowCount ?? 0) > 0;
 }

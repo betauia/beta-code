@@ -1,7 +1,7 @@
 export const prerender = false;
  
 import { getCurrentUser } from "../../../lib/session";
-import { getCompetitionStart, setCompetitionStart, getCompetitionEnd, setCompetitionEnd } from "../../../lib/settings";
+import { getCompetitionStart, setCompetitionStart, getCompetitionEnd, setCompetitionEnd, getScoringMode, setScoringMode } from "../../../lib/settings";
  
 async function requireAdmin(request: Request) {
   const user = await getCurrentUser(request);
@@ -14,7 +14,7 @@ export async function GET({ request }: { request: Request }) {
   const user = await requireAdmin(request);
   if (!user) return new Response(JSON.stringify({ error: "Forbidden" }), { status: 403 });
  
-  return new Response(JSON.stringify({ competition_start: getCompetitionStart(), competition_end: getCompetitionEnd() }), {
+  return new Response(JSON.stringify({ competition_start: await getCompetitionStart(), competition_end: await getCompetitionEnd(), scoring_mode: await getScoringMode() }), {
     headers: { "Content-Type": "application/json" },
   });
 }
@@ -30,7 +30,7 @@ export async function PUT({ request }: { request: Request }) {
     if (competition_start !== null && isNaN(Date.parse(competition_start))) {
       return new Response(JSON.stringify({ error: "Invalid start date format" }), { status: 400 });
     }
-    setCompetitionStart(competition_start);
+    await setCompetitionStart(competition_start);
   }
  
   if ("competition_end" in body) {
@@ -38,10 +38,17 @@ export async function PUT({ request }: { request: Request }) {
     if (competition_end !== null && isNaN(Date.parse(competition_end))) {
       return new Response(JSON.stringify({ error: "Invalid end date format" }), { status: 400 });
     }
-    setCompetitionEnd(competition_end);
+    await setCompetitionEnd(competition_end);
   }
- 
-  return new Response(JSON.stringify({ success: true, competition_start: getCompetitionStart(), competition_end: getCompetitionEnd() }), {
+
+  if ("scoring_mode" in body) {
+    if (body.scoring_mode !== "fixed" && body.scoring_mode !== "dynamic") {
+      return new Response(JSON.stringify({ error: "Invalid scoring mode" }), { status: 400 });
+    }
+    await setScoringMode(body.scoring_mode);
+  }
+
+  return new Response(JSON.stringify({ success: true, competition_start: await getCompetitionStart(), competition_end: await getCompetitionEnd(), scoring_mode: await getScoringMode() }), {
     headers: { "Content-Type": "application/json" },
   });
 }

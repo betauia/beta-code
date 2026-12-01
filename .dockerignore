@@ -1,0 +1,12 @@
+**/node_modules
+**/dist
+**/.env
+.git
+repo.git
+backup
+backup-offsite
+runner/jobs
+loadtest
+images_README
+frontend/.astro
+**/.env.*

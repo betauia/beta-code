@@ -6,29 +6,33 @@ import Header from "../components/Header.astro";
 import Sidebar from "../components/Sidebar.astro";
 import { initTasksTable, getAllTasks } from "../lib/tasks";
 import { getCurrentUser } from "../lib/session";
+import { getTaskPoints } from "../lib/leaderboard";
 
-const { activeId } = Astro.props as { activeId?: string };
+const { activeId, title = "Problems - BETA-CODE" } = Astro.props as { activeId?: string; title?: string };
 const user = await getCurrentUser(Astro.request);
 await initTasksTable();
 const tasks = await getAllTasks();
-
+const points = await getTaskPoints();
+const completed = new Set(user?.completed_tasks ?? []);
 ---
 
 <html lang="en">
   <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width" />
-    <title>Problems</title>
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-		<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-		<link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@400..900&display=swap" rel="stylesheet">
+    <link rel="icon" type="x-icon" href="/betaiconJustb.webp" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{title}</title>
   </head>
 
   <body>
+    <a class="skip-link" href="#main-content">Skip to the task</a>
     <Header user={user} />
     <div class="shell">
-      <Sidebar problems={tasks.map((t) => ({ id: String(t.id), title: t.name, points: t.points }))} activeId={activeId} />
-      <main class="content">
+      <Sidebar
+        problems={tasks.map((t) => ({ id: String(t.id), title: t.name, points: points.get(String(t.id)) ?? t.points, done: completed.has(String(t.id)) }))}
+        activeId={activeId}
+      />
+      <main class="content" id="main-content" tabindex="-1">
         <slot />
       </main>
     </div>
@@ -43,7 +47,15 @@ const tasks = await getAllTasks();
 
   .content {
     flex: 1;
+    min-width: 0; /* lets the editor shrink instead of overflowing the page */
     padding: 20px;
     max-width: 1100px;
+  }
+
+  .content:focus { outline: none; }
+
+  @media (max-width: 800px) {
+    .shell { flex-direction: column; min-height: 0; }
+    .content { padding: 12px; }
   }
 </style>

@@ -5,6 +5,7 @@ import "../../styles/global.css";
 import { getCurrentUser } from "../../lib/session";
 import { getAllUsers, type User } from "../../lib/users";
 import { initTasksTable, getAllTasks, type Task } from "../../lib/tasks";
+import { getTaskPoints } from "../../lib/leaderboard";
 import Header from "../../components/Header.astro";
 import AdminNav from "../../components/AdminNav.astro";
  
@@ -29,7 +30,12 @@ try {
   console.warn("Failed to load tasks", error);
 }
  
-const pointsById = new Map(dbTasks.map((t) => [String(t.id), t.points]));
+let pointsById = new Map(dbTasks.map((t) => [String(t.id), t.points]));
+try {
+  pointsById = await getTaskPoints(); // current value per task (differs from t.points with dynamic scoring)
+} catch (error) {
+  console.warn("Failed to load task points", error);
+}
 ---
  
 <html lang="en">
@@ -38,9 +44,6 @@ const pointsById = new Map(dbTasks.map((t) => [String(t.id), t.points]));
     <link rel="icon" type="x-icon" href="/betaiconJustb.webp" />
     <meta name="viewport" content="width=device-width" />
     <title>Players - Admin Panel - BETA-CODE</title>
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@400..900&display=swap" rel="stylesheet" />
   </head>
   <body>
     <Header user={user} />
@@ -51,7 +54,6 @@ const pointsById = new Map(dbTasks.map((t) => [String(t.id), t.points]));
         <p class="p-text">Manage players, tasks, and tests.</p>
       </div>
  
-      <div id="status-message" class="status-message" style="display: none;"></div>
  
       <AdminNav active="players" />
  
@@ -62,6 +64,16 @@ const pointsById = new Map(dbTasks.map((t) => [String(t.id), t.points]));
           </div>
         ) : (
           <div class="admin-card">
+            <div class="admin-toolbar">
+              <input type="search" id="player-search" placeholder="Search players…" aria-label="Search players" />
+              <select id="player-sort" aria-label="Sort players">
+                <option value="id">Sort: oldest first</option>
+                <option value="points">Sort: most points</option>
+                <option value="name">Sort: name A–Z</option>
+              </select>
+              <a class="export-link" href="/api/admin/export?type=leaderboard" download>Export leaderboard (CSV)</a>
+              <span class="admin-summary" id="player-summary"></span>
+            </div>
             <table class="admin-table">
               <thead>
                 <tr>
@@ -78,14 +90,14 @@ const pointsById = new Map(dbTasks.map((t) => [String(t.id), t.points]));
                   const completed = entry.completed_tasks || [];
                   const totalPoints = completed.reduce((sum, taskId) => sum + (pointsById.get(taskId) ?? 0), 0);
                   return (
-                    <tr data-user-id={entry.id} data-username={entry.username}>
-                      <td>{entry.id}</td>
-                      <td>
+                    <tr data-user-id={entry.id} data-username={entry.username} data-points={totalPoints} data-admin={entry.is_admin ? "1" : "0"}>
+                      <td data-label="ID">{entry.id}</td>
+                      <td data-label="Username">
                         {entry.username}
                         {entry.id === user.id && <span class="you-badge">(you)</span>}
                       </td>
-                      <td class="points-cell">{totalPoints}</td>
-                      <td class="tasks-cell">
+                      <td class="points-cell" data-label="Points">{totalPoints}</td>
+                      <td class="tasks-cell" data-label="Completed">
                         <div class="task-tags">
                           {completed.length === 0 ? (
                             <span class="no-tasks">None</span>
@@ -112,15 +124,21 @@ const pointsById = new Map(dbTasks.map((t) => [String(t.id), t.points]));
                             {dbTasks
                               .filter(t => !completed.includes(String(t.id)))
                               .map(t => (
-                                <option value={String(t.id)}>{t.name} ({t.points}pts)</option>
+                                <option value={String(t.id)}>{t.name} ({pointsById.get(String(t.id)) ?? t.points}pts)</option>
                               ))
                             }
                           </select>
                         </div>
                       </td>
-                      <td>{entry.is_admin ? "Yes" : "No"}</td>
-                      <td>
+                      <td data-label="Admin">{entry.is_admin ? "Yes" : "No"}</td>
+                      <td data-label="Actions">
                         {entry.id !== user.id && (
+                          <Fragment>
+                          {!entry.is_admin && (
+                            <button class="reset-pw-btn" data-user-id={entry.id} data-username={entry.username}>
+                              Reset password
+                            </button>
+                          )}
                           <button
                             class="delete-user-btn"
                             data-user-id={entry.id}
@@ -128,6 +146,7 @@ const pointsById = new Map(dbTasks.map((t) => [String(t.id), t.points]));
                           >
                             Delete
                           </button>
+                          </Fragment>
                         )}
                       </td>
                     </tr>
@@ -135,27 +154,73 @@ const pointsById = new Map(dbTasks.map((t) => [String(t.id), t.points]));
                 })}
               </tbody>
             </table>
+            <p class="no-match" id="no-match">No players match your search.</p>
           </div>
         )}
       </div>
     </main>
  
     <script>
-      const statusEl = document.getElementById('status-message');
+      import { showStatus, confirmDialog, askPassword } from '../../lib/admin-ui';
  
-      function showStatus(msg: string, isError = false) {
-        if (!statusEl) return;
-        statusEl.textContent = msg;
-        statusEl.className = isError ? 'status-message status-error' : 'status-message status-success';
-        statusEl.style.display = 'block';
-        setTimeout(() => { statusEl.style.display = 'none'; }, 3000);
+      const search = document.getElementById('player-search') as HTMLInputElement | null;
+      const sort = document.getElementById('player-sort') as HTMLSelectElement | null;
+      const summary = document.getElementById('player-summary');
+      const noMatch = document.getElementById('no-match');
+      const rows = () => Array.from(document.querySelectorAll<HTMLTableRowElement>('.admin-table tbody tr[data-user-id]'));
+
+      function apply() {
+        if (!search || !sort) return;
+        const q = search.value.trim().toLowerCase();
+        const by = sort.value;
+        const sorted = rows().sort((a, b) =>
+          by === 'points' ? Number(b.dataset.points) - Number(a.dataset.points)
+          : by === 'name' ? (a.dataset.username ?? '').localeCompare(b.dataset.username ?? '', undefined, { sensitivity: 'base' })
+          : Number(a.dataset.userId) - Number(b.dataset.userId));
+        const tbody = document.querySelector('.admin-table tbody');
+        let shown = 0, players = 0, points = 0;
+        for (const r of sorted) {
+          tbody?.appendChild(r);
+          const match = !q || (r.dataset.username ?? '').toLowerCase().includes(q);
+          r.hidden = !match;
+          if (match) shown++;
+          if (r.dataset.admin === '0') { players++; points += Number(r.dataset.points); }
+        }
+        const total = rows().length;
+        if (summary) summary.textContent = (q ? `Showing ${shown} of ${total} · ` : '') + `${players} players · ${points} points total`;
+        if (noMatch) noMatch.style.display = shown === 0 ? 'block' : 'none';
+        try { sessionStorage.setItem('admin-players', JSON.stringify({ q: search.value, by })); } catch {}
       }
- 
+
+      try {
+        const saved = JSON.parse(sessionStorage.getItem('admin-players') ?? '{}');
+        if (search && typeof saved.q === 'string') search.value = saved.q;
+        if (sort && typeof saved.by === 'string') sort.value = saved.by;
+      } catch {}
+      search?.addEventListener('input', apply);
+      sort?.addEventListener('change', apply);
+      apply();
+
+      document.querySelectorAll('.reset-pw-btn').forEach(btn => {
+        btn.addEventListener('click', async () => {
+          const username = btn.getAttribute('data-username');
+          const password = await askPassword(username ?? '');
+          if (!password) return;
+          const res = await fetch('/api/admin/reset-password', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ userId: Number(btn.getAttribute('data-user-id')), password }),
+          });
+          const data = await res.json();
+          showStatus(data.success ? `Password reset for "${username}"` : (data.error || 'Failed to reset password'), !data.success);
+        });
+      });
+
       document.querySelectorAll('.delete-user-btn').forEach(btn => {
         btn.addEventListener('click', async () => {
           const userId = btn.getAttribute('data-user-id');
           const username = btn.getAttribute('data-username');
-          if (!confirm(`Delete user "${username}"? This cannot be undone.`)) return;
+          if (!(await confirmDialog(`Delete "${username}" and all their progress? This cannot be undone.`, { title: 'Delete player', confirmLabel: 'Delete', danger: true }))) return;
           const res = await fetch('/api/admin/delete-user', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -165,6 +230,7 @@ const pointsById = new Map(dbTasks.map((t) => [String(t.id), t.points]));
           if (data.success) {
             showStatus(`User "${username}" deleted`);
             (btn as HTMLElement).closest('tr')?.remove();
+            apply();
           } else {
             showStatus(data.error || 'Failed to delete user', true);
           }
@@ -336,6 +402,16 @@ const pointsById = new Map(dbTasks.map((t) => [String(t.id), t.points]));
         border-color: var(--beta-blue);
       }
  
+      .reset-pw-btn {
+        background: none;
+        border: 1px solid #2d3f5f;
+        color: var(--text-color);
+        border-radius: 6px;
+        padding: 4px 8px;
+        margin-right: 6px;
+        cursor: pointer;
+      }
+
       .delete-user-btn {
         padding: 6px 12px;
         background: transparent;

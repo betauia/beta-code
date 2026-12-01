@@ -15,11 +15,6 @@ pnpm-debug.log*
 # macOS-specific files
 .DS_Store
 
-# secrets - never commit real credentials
-.env
-.env.*
-!.env.example
-
 # IDE settings
 .idea/
 .vscode/
@@ -29,3 +24,8 @@ pnpm-debug.log*
 # Ignore jobs that have not been cleard
 runner/jobs/*
 !runner/jobs
+# secrets
+.env
+backup/
+.env.*
+!.env.example

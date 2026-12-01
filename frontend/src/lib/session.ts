@@ -2,59 +2,44 @@ import crypto from "crypto";
 import type { User } from "./users";
 import { getUserById } from "./users";
  
-// In-memory session store (for simplicity - in production use Redis)
-const sessions = new Map<string, { userId: number; expiresAt: number }>();
- 
+import IORedis from "ioredis";
+
+const REDIS_URL = process.env.REDIS_URL || import.meta.env.REDIS_URL;
+if (!REDIS_URL) throw new Error("Missing REDIS_URL");
+
+// Sessions live in Redis (key "sess:<id>", auto-expiring) so they survive web restarts.
+// Redis runs with AOF persistence (see docker-compose.yml).
+export const redis = new IORedis(REDIS_URL, { maxRetriesPerRequest: 2 });
+
 const SESSION_DURATION = 24 * 60 * 60 * 1000; // 24 hours
+// Secure cookies need HTTPS. Set COOKIE_SECURE=false only for a plain-HTTP network (e.g. a LAN event).
+const SECURE = (process.env.COOKIE_SECURE ?? (process.env.NODE_ENV === "production" ? "true" : "false")) !== "false" ? "; Secure" : "";
 const COOKIE_NAME = "session_id";
 
-const CLEANUP_INTERVAL = 60 * 60 * 1000 * 6; // 1 hour
- 
-// Periodically clean up expired sessions to prevent unbounded memory growth
-setInterval(() => {
-  const now = Date.now();
-  for (const [id, session] of sessions) {
-    if (now > session.expiresAt) {
-      sessions.delete(id);
-    }
-  }
-}, CLEANUP_INTERVAL);
- 
-// Generate a secure session ID
-function generateSessionId(): string {
-  return crypto.randomBytes(32).toString("hex");
-}
- 
-// Create a new session for a user
-export function createSession(userId: number): string {
-  const sessionId = generateSessionId();
-  const expiresAt = Date.now() + SESSION_DURATION;
- 
-  sessions.set(sessionId, { userId, expiresAt });
- 
+export async function createSession(userId: number): Promise<string> {
+  const sessionId = crypto.randomBytes(32).toString("hex");
+  await redis
+    .multi()
+    .set(`sess:${sessionId}`, String(userId), "PX", SESSION_DURATION)
+    .sadd(`usess:${userId}`, sessionId)
+    .pexpire(`usess:${userId}`, SESSION_DURATION)
+    .exec();
   return sessionId;
 }
- 
-// Get user ID from session
-export function getSessionUserId(sessionId: string): number | null {
-  const session = sessions.get(sessionId);
- 
-  if (!session) {
-    return null;
-  }
- 
-  // Check if session has expired
-  if (Date.now() > session.expiresAt) {
-    sessions.delete(sessionId);
-    return null;
-  }
- 
-  return session.userId;
+
+export async function getSessionUserId(sessionId: string): Promise<number | null> {
+  const v = await redis.get(`sess:${sessionId}`);
+  return v === null ? null : Number(v);
 }
- 
-// Delete a session
-export function deleteSession(sessionId: string): void {
-  sessions.delete(sessionId);
+
+// Log a user out everywhere (password reset, account deletion).
+export async function deleteUserSessions(userId: number): Promise<void> {
+  const ids = await redis.smembers(`usess:${userId}`);
+  await redis.del(`usess:${userId}`, ...ids.map((id) => `sess:${id}`));
+}
+
+export async function deleteSession(sessionId: string): Promise<void> {
+  await redis.del(`sess:${sessionId}`);
 }
  
 // Parse session ID from cookie header
@@ -71,18 +56,14 @@ export function getSessionIdFromCookies(cookieHeader: string | null): string | n
   return null;
 }
  
-// Secure requires HTTPS; the ingress terminates TLS in production but local
-// dev runs over plain http, so only set it when actually running a prod build.
-const SECURE_FLAG = import.meta.env.PROD ? "; Secure" : "";
-
 // Create session cookie header value
 export function createSessionCookie(sessionId: string): string {
-  return `${COOKIE_NAME}=${sessionId}; HttpOnly; Path=/; SameSite=Lax; Max-Age=${SESSION_DURATION / 1000}${SECURE_FLAG}`;
+  return `${COOKIE_NAME}=${sessionId}; HttpOnly; Path=/; SameSite=Lax; Max-Age=${SESSION_DURATION / 1000}${SECURE}`;
 }
-
+ 
 // Create cookie to clear session
 export function clearSessionCookie(): string {
-  return `${COOKIE_NAME}=; HttpOnly; Path=/; SameSite=Lax; Max-Age=0${SECURE_FLAG}`;
+  return `${COOKIE_NAME}=; HttpOnly; Path=/; SameSite=Lax; Max-Age=0`;
 }
  
 // Get current user from request
@@ -94,8 +75,8 @@ export async function getCurrentUser(request: Request): Promise<User | null> {
     return null;
   }
  
-  const userId = getSessionUserId(sessionId);
-  if (!userId) {
+  const userId = await getSessionUserId(sessionId);
+  if (userId === null) {
     return null;
   }
  

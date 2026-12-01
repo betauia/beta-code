@@ -1,0 +1,69 @@
+---
+export const prerender = false;
+
+import "../../styles/global.css";
+import { getCurrentUser } from "../../lib/session";
+import { recentAudit, auditCount } from "../../lib/audit";
+import Header from "../../components/Header.astro";
+import AdminNav from "../../components/AdminNav.astro";
+
+const user = await getCurrentUser(Astro.request);
+
+if (!user || !user.is_admin) {
+  return Astro.redirect("/");
+}
+
+const PAGE_SIZE = 50;
+const total = await auditCount();
+const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
+const page = Math.min(pages, Math.max(1, Number(Astro.url.searchParams.get("page")) || 1));
+const rows = await recentAudit(PAGE_SIZE, (page - 1) * PAGE_SIZE);
+---
+
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <link rel="icon" type="x-icon" href="/betaiconJustb.webp" />
+    <meta name="viewport" content="width=device-width" />
+    <title>Audit - Admin Panel - BETA-CODE</title>
+  </head>
+  <body>
+    <Header user={user} />
+
+    <main class="admin-page">
+      <div class="admin-intro">
+        <h1>Admin Panel</h1>
+        <p class="p-text">Everything admins have done, newest first. Passwords and code are never logged.</p>
+      </div>
+
+      <AdminNav active="audit" />
+
+      <table class="audit-table">
+        <thead>
+          <tr><th>Time</th><th>Admin</th><th>Action</th><th>Details</th></tr>
+        </thead>
+        <tbody>
+          {rows.map((r: any) => (
+            <tr>
+              <td>{new Date(r.at).toLocaleString()}</td>
+              <td>{r.actor ?? "?"}</td>
+              <td>{r.action}</td>
+              <td>{r.detail ?? ""}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <div class="pager">
+        {page > 1 && <a href={`?page=${page - 1}`}>← Newer</a>}
+        <span>Page {page} of {pages} · {total} entries</span>
+        {page < pages && <a href={`?page=${page + 1}`}>Older →</a>}
+      </div>
+    </main>
+  </body>
+</html>
+
+<style>
+  .audit-table { width: 100%; border-collapse: collapse; margin-top: 16px; font-size: 0.9rem; }
+  .audit-table th, .audit-table td { text-align: left; padding: 8px 10px; border-bottom: 1px solid #2d3f5f; }
+  .audit-table td:last-child { font-family: monospace; word-break: break-all; }
+</style>

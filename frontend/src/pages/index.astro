@@ -4,57 +4,55 @@ export const prerender = false;
 import "../styles/global.css";
 import Footer from "../components/footer.astro";
 import { getCurrentUser } from "../lib/session";
-import { getCompetitionStart } from "../lib/settings";
+import { getCompetitionStart, getCompetitionEnd } from "../lib/settings";
 import Header from "../components/Header.astro";
 
 const user = await getCurrentUser(Astro.request);
-const competitionStart = getCompetitionStart();
+const competitionStart = await getCompetitionStart();
+const competitionEnd = await getCompetitionEnd();
 ---
 
 <html lang="en">
 	<head>
 		<meta charset="utf-8" />
 		<link rel="icon" type="x-icon" href="/betaiconJustb.webp" />
-		<meta name="viewport" content="width=device-width" />
+		<meta name="viewport" content="width=device-width, initial-scale=1" />
 		<title>BETA-CODE</title>
-		<link rel="preconnect" href="https://fonts.googleapis.com">
-		<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-		<link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@400..900&display=swap" rel="stylesheet">
 	</head>
 	<body>
 		<Header user={user} />
-		<div class="countdown-wrapper">
+		<main class="countdown-wrapper">
 			<h1 id="cd-title" class="countdown-title">Competition starts in:</h1>
 
-			<div id="countdown" class="countdown-display">
+			<div id="countdown" class="countdown-display" role="timer" aria-labelledby="cd-title">
 				<div class="countdown-unit">
 					<span id="cd-days" class="countdown-value">--</span>
 					<span class="countdown-label">Days</span>
 				</div>
-				<span class="countdown-separator">:</span>
+				<span class="countdown-separator" aria-hidden="true">:</span>
 				<div class="countdown-unit">
 					<span id="cd-hours" class="countdown-value">--</span>
 					<span class="countdown-label">Hours</span>
 				</div>
-				<span class="countdown-separator">:</span>
+				<span class="countdown-separator" aria-hidden="true">:</span>
 				<div class="countdown-unit">
 					<span id="cd-minutes" class="countdown-value">--</span>
 					<span class="countdown-label">Minutes</span>
 				</div>
-				<span class="countdown-separator">:</span>
+				<span class="countdown-separator" aria-hidden="true">:</span>
 				<div class="countdown-unit">
 					<span id="cd-seconds" class="countdown-value">--</span>
 					<span class="countdown-label">Seconds</span>
 				</div>
 			</div>
 
-			<a id="tasks-btn" href="/problems" class="tasks-button">Go to Tasks</a>
-		</div>
+			<a id="tasks-btn" href="/problems" class="tasks-button" aria-hidden="true" tabindex="-1">Go to Tasks</a>
+		</main>
 
 		<Footer />
 	</body>
 
-	<script define:vars={{ competitionStart }}>
+	<script define:vars={{ competitionStart, competitionEnd }}>
 		function pad(n) {
 			return String(n).padStart(2, '0');
 		}
@@ -80,6 +78,18 @@ const competitionStart = getCompetitionStart();
 			const now = Date.now();
 			const diff = target - now;
 
+			if (competitionEnd && Date.now() >= new Date(competitionEnd).getTime()) {
+				daysEl.textContent = hoursEl.textContent = minutesEl.textContent = secondsEl.textContent = '00';
+				titleEl.textContent = 'The competition has ended';
+				titleEl.classList.remove('live');
+				tasksBtn.textContent = 'See the results';
+				tasksBtn.setAttribute('href', '/leaderboard');
+				tasksBtn.classList.add('visible');
+				tasksBtn.removeAttribute('aria-hidden');
+				tasksBtn.removeAttribute('tabindex');
+				return;
+			}
+
 			if (diff <= 0) {
 				daysEl.textContent = '00';
 				hoursEl.textContent = '00';
@@ -88,6 +98,8 @@ const competitionStart = getCompetitionStart();
 				titleEl.textContent = 'The competition is live!';
 				titleEl.classList.add('live');
 				tasksBtn.classList.add('visible');
+				tasksBtn.removeAttribute('aria-hidden');
+				tasksBtn.removeAttribute('tabindex');
 				return;
 			}
 
@@ -108,15 +120,6 @@ const competitionStart = getCompetitionStart();
 
 		updateCountdown();
 		setInterval(updateCountdown, 1000);
-	</script>
-	<script>
-	const logoutBtn = document.getElementById('logoutBtn');
-		if (logoutBtn) {
-			logoutBtn.addEventListener('click', async () => {
-				await fetch('/api/user/logout', { method: 'POST' });
-				window.location.reload();
-			});
-		}
 	</script>
 	<style>
 		.countdown-wrapper {
@@ -154,7 +157,7 @@ const competitionStart = getCompetitionStart();
 		}
 
 		.countdown-value {
-			font-family: "Orbitron", sans-serif;
+			font-family: "Orbitron Variable", sans-serif;
 			font-size: 2.8rem;
 			font-weight: 700;
 			color: var(--beta-blue);
@@ -171,7 +174,7 @@ const competitionStart = getCompetitionStart();
 		}
 
 		.countdown-separator {
-			font-family: "Orbitron", sans-serif;
+			font-family: "Orbitron Variable", sans-serif;
 			font-size: 2.4rem;
 			font-weight: 700;
 			color: var(--small-text);
@@ -186,7 +189,7 @@ const competitionStart = getCompetitionStart();
 			display: inline-block;
 			margin-top: 48px;
 			padding: 18px 48px;
-			font-family: "Orbitron", sans-serif;
+			font-family: "Orbitron Variable", sans-serif;
 			font-size: 1.4rem;
 			font-weight: 700;
 			color: #fff;
@@ -202,6 +205,17 @@ const competitionStart = getCompetitionStart();
 			pointer-events: none;
 			transition: opacity 0.4s ease, transform 0.4s ease, box-shadow 0.2s ease;
 			box-shadow: 0 4px 24px rgba(0, 133, 254, 0.3);
+		}
+
+		@media (max-width: 600px) {
+			.countdown-wrapper { padding: 40px 12px 140px; }
+			.countdown-title { font-size: 1rem; margin-bottom: 20px; text-align: center; }
+			.countdown-display { gap: 4px; width: 100%; }
+			.countdown-unit { min-width: 0; padding: 10px 8px; flex: 1; }
+			.countdown-value { font-size: 1.6rem; }
+			.countdown-label { font-size: 0.6rem; letter-spacing: 0.04em; }
+			.countdown-separator { font-size: 1.4rem; padding-bottom: 14px; }
+			.tasks-button { padding: 14px 28px; font-size: 1.1rem; margin-top: 32px; }
 		}
 
 		.tasks-button.visible {

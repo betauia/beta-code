@@ -1,0 +1,116 @@
+---
+export const prerender = false;
+
+import "../styles/global.css";
+import { getCurrentUser } from "../lib/session";
+import { recentSubmissions } from "../lib/submissions";
+import Header from "../components/Header.astro";
+
+const user = await getCurrentUser(Astro.request);
+if (!user) {
+  return Astro.redirect("/auth");
+}
+
+const submissions = user.is_admin ? [] : await recentSubmissions({ userId: user.id, limit: 50 });
+---
+
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <link rel="icon" type="x-icon" href="/betaiconJustb.webp" />
+    <meta name="viewport" content="width=device-width" />
+    <title>Account - BETA-CODE</title>
+  </head>
+  <body>
+    <Header user={user} />
+    <main class="account-page">
+      <h1>Account</h1>
+      <p class="p-text">Signed in as <strong>{user.username}</strong>.</p>
+
+      <section class="account-card">
+        <h2>Change password</h2>
+        {user.is_admin ? (
+          <p class="p-text">The admin password is set with <code>ADMIN_PASSWORD</code> in the server's <code>.env</code>.</p>
+        ) : (
+          <form id="pw-form">
+            <label for="pw-current">Current password</label>
+            <input id="pw-current" type="password" autocomplete="current-password" required />
+            <label for="pw-new">New password</label>
+            <input id="pw-new" type="password" autocomplete="new-password" minlength="6" maxlength="128" required />
+            <label for="pw-confirm">Confirm new password</label>
+            <input id="pw-confirm" type="password" autocomplete="new-password" minlength="6" maxlength="128" required />
+            <p id="pw-msg" class="pw-msg" role="status"></p>
+            <button type="submit" class="account-btn">Change password</button>
+          </form>
+        )}
+      </section>
+
+      {!user.is_admin && (
+        <section class="account-card">
+          <h2>Your recent submissions</h2>
+          {submissions.length === 0 ? (
+            <p class="p-text">No submissions yet.</p>
+          ) : (
+            <table class="sub-table">
+              <thead><tr><th>Time</th><th>Task</th><th>Result</th></tr></thead>
+              <tbody>
+                {submissions.map((s: any) => (
+                  <tr>
+                    <td>{new Date(s.created_at).toLocaleString("en-GB")}</td>
+                    <td>{s.task_name ?? `#${s.problem_id}`}</td>
+                    <td class={s.verdict === "Accepted" ? "ok" : ""}>{s.verdict ?? "Running…"}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </section>
+      )}
+    </main>
+
+    <script>
+      const form = document.getElementById('pw-form') as HTMLFormElement | null;
+      const msg = document.getElementById('pw-msg');
+      form?.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const val = (id: string) => (document.getElementById(id) as HTMLInputElement).value;
+        const say = (t: string, bad = false) => { if (msg) { msg.textContent = t; msg.className = 'pw-msg ' + (bad ? 'bad' : 'good'); } };
+        if (val('pw-new') !== val('pw-confirm')) return say('The new passwords do not match.', true);
+        const btn = form.querySelector('button') as HTMLButtonElement;
+        btn.disabled = true;
+        try {
+          const res = await fetch('/api/user/change-password', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ current: val('pw-current'), password: val('pw-new') }),
+          });
+          const data = await res.json();
+          if (data.success) { form.reset(); say('Password changed. Other devices were logged out.'); }
+          else say(data.error || 'Could not change password.', true);
+        } finally {
+          btn.disabled = false;
+        }
+      });
+    </script>
+
+    <style>
+      .account-page { max-width: 720px; margin: 0 auto; padding: 32px 16px 64px; text-align: left; }
+      .account-card { background: #111b2b; border-radius: 16px; padding: 24px; margin-top: 24px; box-shadow: 0 12px 24px rgba(0,0,0,.25); }
+      .account-card h2 { margin: 0 0 16px; font-size: 1.1rem; }
+      form { display: flex; flex-direction: column; gap: 8px; max-width: 360px; }
+      label { font-size: .85rem; font-weight: 600; color: var(--small-text); text-transform: uppercase; letter-spacing: .04em; }
+      input { background: #0c1420; border: 1px solid #2d3f5f; border-radius: 6px; color: var(--text-color); padding: 10px 12px; font-size: 1rem; }
+      input:focus { outline: none; border-color: var(--beta-blue); }
+      .account-btn { margin-top: 8px; padding: 10px 20px; background: var(--beta-blue); color: #fff; border: none; border-radius: 6px; font-weight: 600; cursor: pointer; align-self: flex-start; }
+      .account-btn:disabled { opacity: .55; cursor: progress; }
+      .pw-msg { min-height: 1.2em; margin: 4px 0 0; font-size: .9rem; }
+      .pw-msg.good { color: #6bff6b; }
+      .pw-msg.bad { color: #ff8a8a; }
+      .sub-table { width: 100%; border-collapse: collapse; font-size: .9rem; }
+      .sub-table th, .sub-table td { text-align: left; padding: 8px; border-bottom: 1px solid #1f2b43; }
+      .sub-table th { color: var(--small-text); font-size: .8rem; text-transform: uppercase; }
+      .ok { color: #6bff6b; }
+      @media (max-width: 720px) { .account-card { padding: 16px; } .sub-table { display: block; overflow-x: auto; } }
+    </style>
+  </body>
+</html>

@@ -102,17 +102,19 @@ This is the most important flow in the system. Follow the numbers:
 | `POST` | `/api/user/signup` | `{ username, password }` | `{ success, user }` | Creates user in PostgreSQL, sets `session_id` cookie |
 | `POST` | `/api/user/login` | `{ username, password }` | `{ success, user }` | Validates credentials, sets `session_id` cookie |
 | `POST` | `/api/user/logout` | *(none)* | `{ success }` | Destroys session, clears cookie |
+| `POST` | `/api/user/change-password` | `{ current, password }` | `{ success }` | Checks the current password, logs out other devices, issues a fresh cookie. Not for the admin account |
 | `GET` | `/api/user/me` | *(none)* | `{ user }` or 401 | Reads session cookie |
  
 ### Problems / Submissions
  
 | Method | Path | Body / Query | Response | Notes |
 |--------|------|-------------|----------|-------|
-| `POST` | `/api/problems/submit` | `{ code, problemId }` | `{ jobId }` | Requires session; adds job to Redis queue (stamped with the submitter's `userId`) |
-| `GET` | `/api/problems/status` | `?jobId=<id>` | `{ state, result?, error? }` | Requires session; only the submitting user (or an admin) can read a given job. Poll until `state` is `"completed"` or `"failed"` |
+| `POST` | `/api/problems/submit` | `{ code, problemId }` | `{ jobId }` | Records the submission in Postgres, then adds the job to the Redis queue. Rate limited, 100 KB max |
+| `GET` | `/api/leaderboard` | *(none)* | `{ frozen, over, end, standings }` | Public. Polled by the leaderboard page every 10 s. During the last 15 minutes players get no standings (admins do) |
+| `GET` | `/api/completions` | *(none)* | solves for the score graph | Public; empty while frozen |
+| `GET` | `/api/problems/status` | `?jobId=<id>` | `{ state, result?, error? }` | Poll until `state` is `"completed"` or `"failed"`. Only the submitter (or an admin) can read a job. On completion the verdict is stored, and **Accepted awards the task** (also done by a Redis queue listener if the browser never polls) |
 | `GET` | `/api/problems/data` | `?problemId=<id>` | Binary file download | Returns the problem's data file |
-| `POST` | `/api/problems/complete-task` | `{ problemId }` | `{ success, newTask }` | Requires session; marks problem done for user |
-| `GET` | `/api/completions` | *(none)* | `{ completions, pointsById, playerUsernames, competitionStart, competitionEnd }` | Public (no session required); feeds the leaderboard's score graph, which itself has no login gate |
+| `POST` | `/api/problems/complete-task` | `{ problemId }` | `{ success }` | Does not award anything itself: returns 403 unless the player has an Accepted submission for the task |
  
 ### Admin (requires `is_admin = true`)
  
@@ -121,6 +123,10 @@ This is the most important flow in the system. Follow the numbers:
 | `GET` | `/api/admin/user` | *(none)* | `{ users: [...] }` |
 | `POST` | `/api/admin/update-tasks` | `{ userId, problemId, action }` | `{ success }` |
 | `POST` | `/api/admin/delete-user` | `{ userId }` | `{ success }` |
+| `POST` | `/api/admin/reset-password` | `{ userId, password }` | `{ success }` |
+| `GET` | `/api/admin/export` | `?type=leaderboard\|submissions` | CSV download |
+| `GET` | `/api/admin/submission` | `?id=<n>` | `{ code, ... }` |
+| `GET` | `/api/admin/audit` | *(none)* | audit entries |
  
 `action` is either `"add"` or `"remove"`.
  
@@ -128,17 +134,17 @@ This is the most important flow in the system. Follow the numbers:
  
 ## Session / Auth Model
  
-Sessions are stored **in memory** on the Astro server process (not in Redis or the database).
+Sessions are stored in **Redis** (`sess:<id>` keys that expire after 24 hours).
  
 ```
-Browser                          Astro Server (in-memory store)
+Browser                          Astro Server + Redis
    │                                    │
    │  POST /api/user/login              │
    │  { username, password }            │
    │ ──────────────────────────────►    │
    │                                    │  1. Verify password against DB
-   │                                    │  2. Generate session ID (crypto.randomUUID)
-   │                                    │  3. Store { sessionId → userId } in memory
+   │                                    │  2. Generate session ID (crypto.randomBytes)
+   │                                    │  3. Store { sessionId → userId } in Redis
    │  Set-Cookie: session_id=<id>       │
    │ ◄────────────────────────────────  │
    │                                    │
@@ -153,35 +159,42 @@ Browser                          Astro Server (in-memory store)
  
 **Important for server work:**
 - Sessions expire after **24 hours**
-- If the Astro process restarts, **all sessions are lost** (users must log in again)
-- The cookie is `HttpOnly`, `SameSite=Lax`, and additionally `Secure` when running a production build (`import.meta.env.PROD`)
-- `POST /api/user/login` is rate-limited in memory: 8 failed attempts per `IP + username` pair within a 10-minute window return `429` until it resets (`frontend/src/lib/rateLimit.ts`)
+- Sessions survive an Astro restart (Redis runs with AOF persistence and a volume)
+- The cookie is `HttpOnly`, `SameSite=Lax`, and `Secure` when `NODE_ENV=production`
+- Login is rate limited: 5 failures per IP + username locks it for 15 minutes (counters in Redis)
  
 ---
  
+## Security Layers
+
+- `src/middleware.ts` runs on every request: CSRF check (cross-origin non-GET requests are rejected, see `lib/security.ts`), security headers (CSP, `X-Frame-Options`, HSTS in production), error alerts, and the admin audit log (every non-GET `/api/admin/*` call that succeeds).
+- Rate limits (Redis): login lockout (5 failures / 15 min per IP + username, and 20 per username across all IPs), signup 10/hour per IP and 300/hour overall, submit 10/minute per user, and submissions are refused while more than 300 jobs are waiting. Astro trusts `X-Forwarded-For` for the client IP, so in production the app must only be reachable through the reverse proxy (see the Production section of the README).
+- Points are awarded only on the server, from the runner's own Accepted verdict (`lib/submissions.ts`). The browser cannot claim a task.
+- Sandbox (`runner/sandbox.js`, the single definition used by the worker and by `runner/sandbox-check.js`): no network, 1 CPU, 256 MB with no swap, 64 PIDs, 20 CPU-seconds hard cap, read-only root filesystem, 64 open files, 20 MB max file size, all capabilities dropped, no-new-privileges, no setuid binaries in the image, compile timeout 20 s, 2 s per test, and the container is killed if the whole job exceeds 30 s. `npm run sandbox:check` verifies all of this on a given machine.
+- Environment: a production build never reads `.env` (see `astro.config.mjs`), and the runtime environment always wins, so secrets are not baked into the build and containers can be configured freely.
+
+---
+
 ## Database Schema
  
-Single table in PostgreSQL (`beta_code` database):
+Tables in PostgreSQL (`beta_code` database), created by the ordered migrations in `lib/migrate.ts` (applied once, tracked in `schema_migrations`; add a new entry to change the schema, never edit an old one). Tables: `users`, `user_code_saves`, `task_completions`, `settings`, `audit_log`, `submissions`, `tasks`, `tests`. Also `submissions` (every attempt, with verdict) and `tasks` / `tests` (cascade delete). The first start imports the old `frontend/src/data/tasks-store.json` and `tests-store.json` once (those files are no longer read and can be deleted; stale rows from an older version are kept in `tasks_legacy_backup`). Main table:
  
 ```sql
 CREATE TABLE IF NOT EXISTS users (
   id            SERIAL PRIMARY KEY,
-  username      VARCHAR(255) UNIQUE NOT NULL,
-  password_hash VARCHAR(255) NOT NULL,
-  salt          VARCHAR(255) NOT NULL,
+  username      VARCHAR(50) UNIQUE NOT NULL,
+  password_hash VARCHAR(200) NOT NULL,
+  salt          VARCHAR(32) NOT NULL,
   completed_tasks TEXT[] DEFAULT '{}',
   is_admin      BOOLEAN DEFAULT FALSE,
   created_at    TIMESTAMP DEFAULT NOW()
 );
 ```
  
-- Passwords are hashed with `scrypt` (Node's built-in, memory-hard) using a random salt. Accounts created before this change still have a legacy SHA-256 hash on disk; `verifyUser()` detects that by hash length (64 hex chars = legacy, 128 = scrypt), verifies against it once, and transparently re-hashes to scrypt on that successful login.
+- Passwords are hashed with scrypt (`scrypt$<hex>`) using a random salt and compared in constant time. Old SHA-256 hashes are upgraded on next login
+- Competition start/end are stored in the `settings` table (key/value), not a file
 - `completed_tasks` is a PostgreSQL text array of problem IDs (e.g. `{"problem1","problem3"}`)
-- Default admin account (`admin` / `admin123`) is created on first startup
-
-There's also a `task_completions` table (`user_id`, `task_id`, `completed_at`) recording *when* each task was finished — used by the leaderboard's score graph and by `getUserCompletions()` to tie-break equal leaderboard scores (whoever reached that score first ranks higher). `completed_tasks` on `users` itself carries no timestamp.
-
-**Timezone handling:** `TIMESTAMP` columns (no time zone) store naive digits. Postgres's session `timezone` is forced to `UTC` on every connection (`db.ts`, `options: "-c timezone=UTC"`), and the `pg` driver's default type parser for that column type would otherwise read those naive digits back using the *Node process's* local OS timezone instead of UTC — silently shifting every stored time by that offset. `db.ts` overrides the OID 1114 type parser to append `Z` before parsing, forcing UTC interpretation regardless of what timezone the server process itself runs in.
+- Admin account is created from `ADMIN_USERNAME` / `ADMIN_PASSWORD` env vars on startup (no default)
  
 ---
  
@@ -195,12 +208,9 @@ There's also a `task_completions` table (`user_id`, `task_id`, `completed_at`) r
 ```json
 {
   "code": "// user's C++ code as a string",
-  "problemId": "problem1",
-  "userId": 42
+  "problemId": "problem1"
 }
 ```
-
-`userId` is stamped on the job by `/api/problems/submit` and checked by `/api/problems/status` — a player can only poll the status of their own submissions (admins can view any).
  
 **Job result (on success):**
 ```json
@@ -263,14 +273,21 @@ docker run --rm \
  
 | Variable | Default | Used By | Purpose |
 |----------|---------|---------|---------|
-| `DATABASE_URL` | `postgres://postgres:postgres@127.0.0.1:5432/beta_code` | Frontend | PostgreSQL connection |
-| `REDIS_URL` | `redis://127.0.0.1:6379` | Frontend + Worker | Redis/BullMQ connection |
-| `PROBLEMS_DIR` | `./runner/problems` | Worker | Where problem test cases live |
+| `DATABASE_URL` | *(none, required)* | Frontend | PostgreSQL connection |
+| `POSTGRES_PASSWORD` | `postgres` | docker-compose | Password for a newly created Postgres volume (must match `DATABASE_URL`) |
+| `DATABASE_SSL` | *(auto)* | Frontend | `false` for a database on a private network without TLS (compose does this) |
+| `COOKIE_SECURE` | `true` in production | Frontend | `false` only for plain-HTTP closed networks |
+| `CONCURRENCY` | CPU cores - 1 | Worker | Parallel judge jobs |
+| `SANDBOX_USER` | worker's uid:gid | Worker | User inside the sandbox (must own the job folder) |
+| `RUNNER_SECRET` | *(none, required)* | Frontend + Worker | Shared secret for `GET /api/tasks/tests`; unset = endpoint refuses everyone |
+| `ALERT_WEBHOOK_URL` | *(none)* | Frontend + backup.sh | Optional Slack/Discord webhook for error and backup alerts |
+| `BACKUP_COPY_DIR` / `BACKUP_RCLONE_REMOTE` | *(none)* | backup.sh | Optional off-machine backup destinations |
+| `ADMIN_USERNAME` / `ADMIN_PASSWORD` | *(none)* | Frontend | Admin account, created/updated on startup. Unset = admin login disabled |
+| `REDIS_URL` | `redis://127.0.0.1:6379` | Frontend + Worker | Redis (job queue + sessions + login lockout) |
+| `COMPOSE_PROFILES` | `data,web,judge` | docker-compose.prod.yml | Which roles run on this server (data, web, judge, https). See DEPLOYMENT.md |
+| `REDIS_PASSWORD` / `REDIS_JUDGE_PASSWORD` | *(required)* | docker-compose.prod.yml | Redis accounts: the web app (full) and the judge (job queue only) |
+| `SIGNUP_LIMIT_PER_IP` / `SIGNUP_LIMIT_TOTAL` | `10` / `300` | Frontend | Signups per hour per IP address / overall |
 | `JOBS_BASE` | `./runner/jobs` | Worker | Temp directory for job files |
-| `CONCURRENCY` | `5` | Worker | How many jobs to process in parallel |
-| `RUNNER_SECRET` | *(none — required)* | Frontend + Worker | Shared bearer token gating `GET /api/tasks/tests`, the internal endpoint that returns hidden tests' expected output. If unset or mismatched, the frontend returns `403` — it fails **closed**, not open. |
-
-`frontend/.env` is gitignored (see `frontend/.env.example` for the template); it holds `DATABASE_URL`, `REDIS_URL`, and the local dev `RUNNER_SECRET`. It used to be committed to the repo — if you're on an older checkout, regenerate your local secrets rather than trusting whatever was in git history.
  
 ---
  
@@ -285,19 +302,30 @@ frontend/
       admin/           ← user management
     lib/
       db.ts            ← PostgreSQL connection pool (singleton)
-      session.ts       ← In-memory session store
+      settings.ts      ← competition start/end (Postgres `settings` table)
+      migrate.ts       ← schema migrations
+      tasks.ts         ← tasks and tests (Postgres)
+      submissions.ts   ← submission records, queue, verdict handling
+      csv.ts           ← CSV writer for exports
+      leaderboard.ts   ← the ranking rule (points, then earliest to reach them) and the 15-minute freeze
+      security.ts      ← CSRF check, headers, rate limiter
+      audit.ts / log.ts ← admin audit log, error log + webhook alerts
+      session.ts       ← Sessions and shared Redis connection
       users.ts         ← User CRUD operations
  
 runner/
   worker.js            ← BullMQ worker process
-  problems/            ← Problem definitions + test cases
-    <problemId>/
-      tests.json       ← Test inputs and expected outputs
-      data.*           ← Optional data file for the problem
+  sandbox.js           ← The sandbox's Docker flags (shared by the worker and the check)
+  sandbox-check.js     ← `npm run sandbox:check`: hostile test programs, verifies containment
  
 sandbox/
   Dockerfile           ← Builds the cpp-sandbox image
   run.sh               ← Compile + run script inside container
+
+deploy/                ← init.sh (writes .env.prod), Dockerfiles, Redis/Caddy/backup scripts for docker-compose.prod.yml (roles: data, web, judge, https)
+loadtest/              ← Load test (simulated players) with a throwaway database
+.github/workflows/     ← CI: type check, build, tests, audit, image scan, sandbox check
+DEPLOYMENT.md          ← Guide for whoever runs the server
 ```
  
 ---
@@ -305,11 +333,9 @@ sandbox/
 ## Things to Know Before Touching the Server
  
 1. **No WebSockets** - The frontend polls for submission status. If you want real-time updates, you'd need to add WebSocket support.
-2. **Sessions are in-memory** - A server restart loses all sessions. If you need persistence, move sessions to Redis.
-3. **Worker is a separate process** - It runs independently from the Astro frontend. They only communicate through Redis.
-4. **No authentication on the worker** - The worker trusts whatever is in the Redis queue. The API is responsible for validating input before queuing. The worker does authenticate itself to the frontend, though: it fetches test cases (including hidden ones) via `GET /api/tasks/tests`, which requires a `RUNNER_SECRET` bearer token — this must be set identically for both processes or that endpoint refuses all requests.
+2. **Sessions live in Redis** - They survive a web restart (Redis runs with persistence). Redis is also where the job queue and the login lockouts are.
+3. **Worker is a separate process** - It runs independently from the Astro frontend. They communicate through Redis (jobs) and one HTTP endpoint (`/api/tasks/tests`, protected by `RUNNER_SECRET`, to fetch the test cases from Postgres).
+4. **No authentication on the worker** - The worker trusts whatever is in the Redis queue. The API is responsible for validating input before queuing.
 5. **The sandbox has no network** - By design. Don't change this unless you have a very good reason.
-6. **Password hashing uses scrypt** - Node's built-in memory-hard KDF. Legacy accounts (pre-scrypt) still verify against their old SHA-256 hash and get transparently migrated on next successful login.
-7. **Problem test cases are on disk** - Not in the database. They live in `runner/problems/<id>/tests.json`.
-8. **Submission status is scoped per-user** - `GET /api/problems/status` checks the requesting user owns the job (or is an admin) before returning results; it used to be unauthenticated and readable by anyone who guessed a job ID.
-9. **No CSP** - A middleware (`frontend/src/middleware.ts`) sets baseline headers (`X-Frame-Options`, `X-Content-Type-Options`, etc.) on every response, but there's no script-src Content-Security-Policy, since the app relies on inline `<script>` tags across `.astro` pages. Adding a strict CSP would need a nonce-based rework first.
+6. **Passwords are hashed with scrypt** (per-user salt, constant-time compare). Old SHA-256 hashes are upgraded on the user's next login.
+7. **Tasks and test cases are in Postgres** (`tasks`, `tests`), edited from the admin panel. The old JSON files are only read once, on the first start.

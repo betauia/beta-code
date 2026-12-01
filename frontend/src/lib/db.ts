@@ -1,4 +1,5 @@
-const DATABASE_URL = import.meta.env.DATABASE_URL || process.env.DATABASE_URL;
+// Runtime environment first: a build must never pin these values (see astro.config.mjs).
+const DATABASE_URL = process.env.DATABASE_URL || import.meta.env.DATABASE_URL;
 
 type GlobalPool = typeof globalThis & { __betaCodePoolPromise?: Promise<unknown> };
 
@@ -10,18 +11,15 @@ export async function getPool() {
   }
 
   if (!globalForPool.__betaCodePoolPromise) {
-    globalForPool.__betaCodePoolPromise = import("pg").then(({ Pool, types }) => {
-      // Our TIMESTAMP (no time zone) columns always hold UTC wall-clock values
-      // (the DB session is forced to UTC below). Without this, node-postgres
-      // parses those naive digits using the server process's local OS timezone
-      // instead of UTC, silently shifting every stored time by that offset.
-      types.setTypeParser(1114, (value: string) => new Date(`${value}Z`));
-
-      const isLocalhost = DATABASE_URL.includes("localhost") || DATABASE_URL.includes("127.0.0.1");
+    globalForPool.__betaCodePoolPromise = import("pg").then(({ Pool }) => {
+      // DATABASE_SSL=false for a database on a private network without TLS (e.g. the compose service "postgres").
+      const noSsl =
+        (process.env.DATABASE_SSL || import.meta.env?.DATABASE_SSL) === "false" ||
+        DATABASE_URL.includes("localhost") ||
+        DATABASE_URL.includes("127.0.0.1");
       return new Pool({
         connectionString: DATABASE_URL,
-        ssl: isLocalhost ? false : { rejectUnauthorized: false },
-        options: "-c timezone=UTC",
+        ssl: noSsl ? false : { rejectUnauthorized: false },
       });
     });
   }

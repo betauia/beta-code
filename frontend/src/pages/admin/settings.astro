@@ -3,7 +3,8 @@ export const prerender = false;
  
 import "../../styles/global.css";
 import { getCurrentUser } from "../../lib/session";
-import { getCompetitionStart , getCompetitionEnd} from "../../lib/settings";
+import { getCompetitionStart , getCompetitionEnd, getScoringMode } from "../../lib/settings";
+import { DYNAMIC_MAX, DYNAMIC_MIN } from "../../lib/leaderboard";
 import Header from "../../components/Header.astro";
 import AdminNav from "../../components/AdminNav.astro";
  
@@ -13,8 +14,9 @@ if (!user || !user.is_admin) {
   return Astro.redirect("/");
 }
 
-const competitionStart = getCompetitionStart();
-const competitionEnd = getCompetitionEnd();
+const competitionStart = await getCompetitionStart();
+const competitionEnd = await getCompetitionEnd();
+const scoringMode = await getScoringMode();
 ---
 
 <html lang="en">
@@ -23,9 +25,6 @@ const competitionEnd = getCompetitionEnd();
     <link rel="icon" type="x-icon" href="/betaiconJustb.webp" />
     <meta name="viewport" content="width=device-width" />
     <title>Tasks - Admin Panel - BETA-CODE</title>
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@400..900&display=swap" rel="stylesheet" />
   </head>
   <body>
     <Header user={user} />
@@ -36,7 +35,6 @@ const competitionEnd = getCompetitionEnd();
         <p class="p-text">Manage players, tasks, and tests.</p>
       </div>
  
-      <div id="status-message" class="status-message" style="display: none;"></div>
  
       <AdminNav active="settings" />
       <div id="tab-settings" class="tab-content">
@@ -61,6 +59,12 @@ const competitionEnd = getCompetitionEnd();
               />
               <p class="settings-hint">Set the date and time when the competition ends. The leaderboard will be frozen 15 minutes before the end.</p>
             </div>
+            <fieldset class="form-row scoring-choice">
+              <legend>Point system</legend>
+              <label><input type="radio" name="scoring-mode" value="fixed" checked={scoringMode === "fixed"} /> Fixed: each task gives the points set on the Tasks tab</label>
+              <label><input type="radio" name="scoring-mode" value="dynamic" checked={scoringMode === "dynamic"} /> Dynamic: every task starts at {DYNAMIC_MAX} points and is worth less the more players solve it</label>
+              <p class="settings-hint">Dynamic: each solver lowers a task by an equal share, so a task all players solved is worth {DYNAMIC_MAX} ÷ players (at least {DYNAMIC_MIN}). Everyone who solved it gets the current value, so scores can go down as others catch up. Switching takes effect immediately and recalculates every score.</p>
+            </fieldset>
             <div class="form-actions-row">
               <button type="submit" class="primary-btn">Save Settings</button>
               <button id="clear-dates-btn" type="button" class="secondary-btn">Clear Dates</button>
@@ -82,15 +86,7 @@ const competitionEnd = getCompetitionEnd();
     </main>
 
     <script>
-      const statusEl = document.getElementById('status-message');
-        
-      function showStatus(msg: string, isError = false) {
-        if (!statusEl) return;
-        statusEl.textContent = msg;
-        statusEl.className = isError ? 'status-message status-error' : 'status-message status-success';
-        statusEl.style.display = 'block';
-        setTimeout(() => { statusEl.style.display = 'none'; }, 3000);
-      }
+      import { showStatus, confirmDialog } from '../../lib/admin-ui';
         
         // ---- Settings tab ----
         function updateStatusDisplay(startISO: string | null, endISO: string | null) {
@@ -112,11 +108,12 @@ const competitionEnd = getCompetitionEnd();
         const endInput = document.getElementById('competition-end') as HTMLInputElement;
         const competition_start = startInput.value ? new Date(startInput.value).toISOString() : null;
         const competition_end = endInput.value ? new Date(endInput.value).toISOString() : null;
- 
+        const scoring_mode = (document.querySelector('input[name="scoring-mode"]:checked') as HTMLInputElement | null)?.value ?? 'fixed';
+
         const res = await fetch('/api/admin/settings', {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ competition_start, competition_end }),
+          body: JSON.stringify({ competition_start, competition_end, scoring_mode }),
         });
         const data = await res.json();
         if (data.success) {
@@ -128,6 +125,7 @@ const competitionEnd = getCompetitionEnd();
       });
  
       document.getElementById('clear-dates-btn')?.addEventListener('click', async () => {
+        if (!(await confirmDialog('Remove both the start and end time? The competition will then count as already started and never ending.', { title: 'Clear dates', confirmLabel: 'Clear dates', danger: true }))) return;
         const res = await fetch('/api/admin/settings', {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
@@ -145,6 +143,7 @@ const competitionEnd = getCompetitionEnd();
       });
 
       document.getElementById('start-now-btn')?.addEventListener('click', async () => {
+        if (!(await confirmDialog('Players will be able to see tasks and submit solutions immediately.', { title: 'Start the competition now?', confirmLabel: 'Start now' }))) return;
         const now = new Date().toISOString();
         const res = await fetch('/api/admin/settings', {
           method: 'PUT',
@@ -154,7 +153,7 @@ const competitionEnd = getCompetitionEnd();
         const data = await res.json();
         if (data.success) {
           showStatus('Competition started');
-          (document.getElementById('competition-start') as HTMLInputElement).value = now.slice(0, 16);
+          (document.getElementById('competition-start') as HTMLInputElement).value = new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16);
           updateStatusDisplay(data.competition_start, data.competition_end);
         } else {
           showStatus(data.error || 'Failed to start competition', true);
@@ -343,6 +342,27 @@ const competitionEnd = getCompetitionEnd();
         font-size: 0.9rem;
       }
  
+      .scoring-choice {
+        border: none;
+        padding: 0;
+        margin: 0;
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+
+      .scoring-choice legend {
+        font-weight: 600;
+        margin-bottom: 8px;
+      }
+
+      .scoring-choice label {
+        display: flex;
+        gap: 8px;
+        align-items: baseline;
+        cursor: pointer;
+      }
+
       .settings-current strong {
         color: var(--beta-blue);
       }

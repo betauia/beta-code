@@ -1,11 +1,15 @@
 #!/bin/sh
 set -eu
 
+# Cap the size of any file the compiler or a submission can write (units: 512-byte blocks = 20 MB),
+# so a program that prints forever can't fill the host disk through the bind mount.
+ulimit -f 40960
+
 rm -f /sandbox/main /sandbox/results.json /sandbox/compile_stderr.txt /sandbox/run_stderr.txt
 mkdir -p /sandbox/outs
 
 # Compile (uses precompiled header built into the image for faster parsing)
-if ! g++ /sandbox/main.cpp -std=c++20 -O2 -pipe -o /sandbox/main 2> /sandbox/compile_stderr.txt; then
+if ! timeout 20s g++ /sandbox/main.cpp -std=c++20 -O2 -pipe -o /sandbox/main 2> /sandbox/compile_stderr.txt; then
   printf '{ "verdict": "CE" }\n' > /sandbox/results.json
   exit 0
 fi
