@@ -1,11 +1,10 @@
 export const prerender = false;
 
 import { getCurrentUser, createSession, createSessionCookie, deleteUserSessions } from "../../../lib/session";
+import { json } from "../../../lib/http";
 import { verifyUser, setPassword } from "../../../lib/users";
 import { rateLimit, tooMany } from "../../../lib/security";
 
-const json = (o: unknown, status = 200, headers: Record<string, string> = {}) =>
-  new Response(JSON.stringify(o), { status, headers: { "Content-Type": "application/json", ...headers } });
 
 // POST /api/user/change-password { current, password }
 // Logs out every other device and keeps this one logged in with a fresh session.

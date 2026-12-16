@@ -1,10 +1,9 @@
 export const prerender = false;
 
 import { getCurrentUser } from "../../../lib/session";
+import { json } from "../../../lib/http";
 import { queue, getSubmissionByJob, finalizeSubmission } from "../../../lib/submissions";
 
-const json = (o: unknown, status = 200) =>
-  new Response(JSON.stringify(o), { status, headers: { "Content-Type": "application/json" } });
 
 export async function GET({ request, url }: { request: Request; url: URL }) {
   const user = await getCurrentUser(request);

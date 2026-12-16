@@ -146,7 +146,17 @@ How to read this: on this machine each judge "slot" handles about 1.3 submission
 **What a judge server can reach.** It connects to Redis with its own account (`judge`), which can only touch the job queue (`bull:*`); it cannot read login sessions or run admin commands. It fetches test cases from the web role over HTTP with the shared `RUNNER_SECRET`. It never talks to Postgres.
 
 **What protects the server from players' code.** Players submit arbitrary C++ that is compiled and run. Every submission runs in its own container with:
-no network at all; 1 CPU, 256 MB memory and no swap; at most 64 processes; a 20 MB limit per output file; a read-only filesystem (only the job folder and a small `/tmp` are writable); all Linux capabilities dropped; `no-new-privileges`; a non-root user; Docker's default seccomp syscall filter; and wall-clock limits (20 s compile, 2 s per test, 30 s per job, container killed on timeout).
+no network at all; 1 CPU, 256 MB memory and no swap; at most 64 processes; a 20 MB limit per output file; a read-only filesystem (only the job folder and a small `/tmp` are writable); all Linux capabilities dropped; `no-new-privileges`; a non-root user; Docker's default seccomp syscall filter; and wall-clock limits (20 s compile, 2 s per test, the container killed on timeout).
+
+**Hidden tests stay hidden.** A submission runs in two containers: the first compiles it and runs only the visible tests, and the hidden inputs are written into the job folder only after that container has exited. Nothing from the second run (output, errors) is ever shown to the player. The judge reads results only from regular files inside the job folder, never through a link the submission made, and cuts anything shown to the player to 64 KB.
+
+**Cap the job folder's size.** The 20 MB limit is per file, so a hostile submission could still write many files. Put `JOBS_DIR` on a RAM disk with a size limit, so the worst case fills that and not the server's disk. On the judge server, before `bc up -d`:
+
+```
+echo 'tmpfs /srv/beta-jobs tmpfs size=2g,mode=0700 0 0' | sudo tee -a /etc/fstab && sudo mount /srv/beta-jobs
+```
+
+Size it at roughly 100 MB per parallel job (`CONCURRENCY`), at least 1 GB.
 
 **Check it on your server.** `bc exec runner node sandbox-check.js` runs hostile test programs (fork bomb, memory hog, infinite output, network access, writing to the filesystem) and checks each is contained. Run it after every Docker or image change. Every line must say PASS.
 

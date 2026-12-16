@@ -33,7 +33,6 @@ const get = (handler: any, path: string, cookie?: string) =>
 async function solve(username: string, taskId: number, at: string) {
   const pool = (await getPool()) as any;
   const { id } = (await pool.query(`SELECT id FROM users WHERE username = $1`, [username])).rows[0];
-  await pool.query(`UPDATE users SET completed_tasks = array_append(completed_tasks, $2) WHERE id = $1`, [id, String(taskId)]);
   await pool.query(`INSERT INTO task_completions (user_id, task_id, completed_at) VALUES ($1, $2, $3)`, [id, String(taskId), at]);
 }
 
@@ -128,6 +127,26 @@ describe("freeze in the last 15 minutes", () => {
 
     const forAdmin = await get(leaderboardApi, "/api/leaderboard", adminCookie);
     expect(forAdmin.standings.length).toBeGreaterThan(0);
+  });
+
+  it("with dynamic scoring, players see task values from when the freeze began", async () => {
+    await setCompetitionEnd(new Date(Date.now() + 5 * 60_000).toISOString()); // freeze began 10 min ago
+    await setScoringMode("dynamic");
+    try {
+      const task = String((await getAllTasks()).find((t) => !samePoints.includes(t.id))!.id);
+      await player("lb_late1");
+      const late2 = await player("lb_late2");
+      const now = new Date().toISOString();
+      await solve("lb_late1", Number(task), now); // two solves during the freeze lower the value
+      await solve("lb_late2", Number(task), now);
+
+      const forPlayer = await get(completionsApi, "/api/completions", late2);
+      const forAdmin = await get(completionsApi, "/api/completions", adminCookie);
+      expect(forPlayer.pointsById[task]).toBe(DYNAMIC_MAX); // no solves before the freeze
+      expect(forAdmin.pointsById[task]).toBeLessThan(DYNAMIC_MAX);
+    } finally {
+      await setScoringMode("fixed");
+    }
   });
 
   it("is not frozen earlier, and everything is revealed once the competition is over", async () => {

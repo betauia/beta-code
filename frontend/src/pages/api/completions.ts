@@ -1,17 +1,18 @@
 export const prerender = false;
 
-import { initUsersTable, initTaskCompletionsTable, getAllCompletions, getAllUsers } from "../../lib/users";
+import { initUsersTable, getAllCompletions, getAllUsers } from "../../lib/users";
+import { migrate } from "../../lib/migrate";
 import { initTasksTable } from "../../lib/tasks";
 import { getCompetitionStart, getCompetitionEnd } from "../../lib/settings";
 import { getCurrentUser } from "../../lib/session";
-import { freezeState, getTaskPoints } from "../../lib/leaderboard";
+import { freezeState, pointsFor } from "../../lib/leaderboard";
 
 // Data for the score graph on the (public) leaderboard page.
 // While the leaderboard is frozen it returns no solves, so the final standings stay secret until the end.
 export async function GET({ request }: { request: Request }) {
   const user = await getCurrentUser(request);
   await initUsersTable();
-  await initTaskCompletionsTable();
+  await migrate();
   await initTasksTable();
 
   const { frozen } = await freezeState();
@@ -19,7 +20,7 @@ export async function GET({ request }: { request: Request }) {
 
   const [completions, pointsById, users] = await Promise.all([
     hidden ? Promise.resolve([]) : getAllCompletions(),
-    getTaskPoints(),
+    pointsFor(user),
     getAllUsers(),
   ]);
 

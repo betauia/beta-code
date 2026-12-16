@@ -130,7 +130,7 @@ npm run install:all
  
 ### Configure
 
-Create `.env` in the root and `frontend/.env` (both are gitignored) with:
+Create one `.env` in the repo root (gitignored). The website, runner, database and backups all read it:
 
 ```
 DATABASE_URL=postgres://postgres:<POSTGRES_PASSWORD>@127.0.0.1:5432/beta_code
@@ -138,7 +138,7 @@ REDIS_URL=redis://127.0.0.1:6379
 POSTGRES_PASSWORD=<same password as in DATABASE_URL>
 ADMIN_USERNAME=admin
 ADMIN_PASSWORD=<choose a strong password>
-RUNNER_SECRET=<long random string, same value in both files>
+RUNNER_SECRET=<long random string>
 ```
 
 `.env.example` lists every setting (including the production ones) with comments.
@@ -171,7 +171,7 @@ npm run stop
  
 ### Admin Panel
  
-Set `ADMIN_USERNAME` and `ADMIN_PASSWORD` in `.env` (not committed). The admin account is created/updated from them on startup. If unset, admin login is disabled.
+Set `ADMIN_USERNAME` and `ADMIN_PASSWORD` in `.env` (not committed; in production, `.env.prod`). The admin account is created/updated from them on startup. If unset, admin login is disabled.
 
 ### Backups
 

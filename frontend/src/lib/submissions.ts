@@ -18,7 +18,9 @@ const db = async () => (await getPool()) as any;
 export async function recordSubmission(userId: number, problemId: string, jobId: string, code: string) {
   await migrate();
   await (await db()).query(
-    `INSERT INTO submissions (user_id, problem_id, job_id, code) VALUES ($1, $2, $3, $4) ON CONFLICT (job_id) DO NOTHING`,
+    `INSERT INTO submissions (user_id, problem_id, job_id, code, active_seconds)
+     VALUES ($1, $2, $3, $4, (SELECT active_seconds FROM task_time WHERE user_id = $1 AND problem_id = $2))
+     ON CONFLICT (job_id) DO NOTHING`,
     [userId, problemId, jobId, code]
   );
   listen();
@@ -46,14 +48,6 @@ export async function finalizeSubmission(jobId: string, result: any) {
   if (row && verdict === "Accepted" && !row.is_admin) await addCompletedTask(row.user_id, row.problem_id);
 }
 
-export async function hasAccepted(userId: number, problemId: string): Promise<boolean> {
-  await migrate();
-  return ((await (await db()).query(
-    `SELECT 1 FROM submissions WHERE user_id = $1 AND problem_id = $2 AND verdict = 'Accepted' LIMIT 1`,
-    [userId, problemId]
-  )).rowCount ?? 0) > 0;
-}
-
 // Record results even if the player closed the tab before polling. Started once per process.
 const g = globalThis as { __betaQueueEvents?: boolean };
 function listen() {
@@ -79,7 +73,7 @@ function listen() {
 export async function recentSubmissions(opts: { userId?: number; limit?: number } = {}) {
   await migrate();
   const r = await (await db()).query(
-    `SELECT s.id, s.created_at, s.finished_at, s.problem_id, s.verdict, s.user_id, u.username, t.name AS task_name, length(s.code) AS code_length
+    `SELECT s.id, s.created_at, s.finished_at, s.problem_id, s.verdict, s.user_id, u.username, t.name AS task_name, length(s.code) AS code_length, s.active_seconds
      FROM submissions s JOIN users u ON u.id = s.user_id LEFT JOIN tasks t ON t.id::text = s.problem_id
      WHERE ($1::int IS NULL OR s.user_id = $1)
      ORDER BY s.id DESC LIMIT $2`,

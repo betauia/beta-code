@@ -9,8 +9,8 @@ cd "$(dirname "$0")/.."
 USERS=${1:-50}; DURATION=${2:-60}; CONC=${3:-4}; THINK=${4:-8}
 PORT=4410
 
-# take the DB password from frontend/.env (never printed)
-DBURL=$(grep -m1 '^DATABASE_URL' frontend/.env | cut -d= -f2- | tr -d '"')
+# take the DB password from .env (never printed)
+DBURL=$(grep -m1 '^DATABASE_URL' .env | cut -d= -f2- | tr -d '"')
 LOADURL=$(echo "$DBURL" | sed -E 's#/[^/]+$#/beta_load#')
 psql_() { docker compose exec -T postgres psql -U postgres "$@" 2>/dev/null; }
 

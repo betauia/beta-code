@@ -2,6 +2,7 @@
 export const prerender = false;
 
 import { initTasksTable, getTestsForTask } from "../../../lib/tasks";
+import { hasCompetitionStarted } from "../../../lib/settings";
 
 // GET /api/problems/task-file?taskId=N&fileName=X
 // Serves downloadable data files attached to non-hidden tests for a task.
@@ -9,13 +10,18 @@ export async function GET({ url }: { url: URL }) {
   const taskId = Number(url.searchParams.get("taskId"));
   const fileName = url.searchParams.get("fileName");
 
-  if (!taskId || !fileName) {
-    if (!taskId || !fileName || !/^[a-zA-Z0-9_.-]+$/.test(fileName)) {
-      return new Response(JSON.stringify({ error: "Missing or invalid taskId/fileName" }), {
-        status: 400,
-        headers: { "Content-Type": "application/json" },
-      });
-    }
+  if (!taskId || !fileName || !/^[a-zA-Z0-9_.-]+$/.test(fileName)) {
+    return new Response(JSON.stringify({ error: "Missing or invalid taskId/fileName" }), {
+      status: 400,
+      headers: { "Content-Type": "application/json" },
+    });
+  }
+  // Same rule as the task pages: nothing about the tasks is public before the start.
+  if (!(await hasCompetitionStarted())) {
+    return new Response(JSON.stringify({ error: "Competition has not started yet" }), {
+      status: 403,
+      headers: { "Content-Type": "application/json" },
+    });
   }
 
   await initTasksTable();

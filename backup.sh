@@ -31,14 +31,22 @@ verify() {
   psql_() { docker compose exec -T postgres psql -U postgres "$@"; }
   psql_ -q -c "DROP DATABASE IF EXISTS beta_restore_check" -c "CREATE DATABASE beta_restore_check" >/dev/null 2>&1
   gunzip -c "$latest" | psql_ -q -v ON_ERROR_STOP=1 beta_restore_check >/dev/null 2>&1 || { psql_ -q -c "DROP DATABASE IF EXISTS beta_restore_check" >/dev/null 2>&1; echo "restore FAILED: $latest"; alert "backup restore check FAILED"; return 1; }
-  count() { psql_ -tA "$1" -c "select count(*) from $2" 2>/dev/null | tr -d ''; }
+  count() { psql_ -tA "$1" -c "select count(*) from $2" 2>/dev/null | tr -d '\r'; }
   ok=1
-  for t in users tasks tests task_completions; do
+  for t in users tasks tests task_completions submissions; do
     a=$(count beta_code "$t"); b=$(count beta_restore_check "$t")
     echo "$t: live=$a restored=$b"
+    # Live may be ahead of the backup (players kept playing), but a restored table that is missing,
+    # or empty while the live one has rows, means the backup is broken.
+    case "$b" in ''|*[!0-9]*) ok=0; echo "  $t is missing from the backup"; continue ;; esac
+    if [ "${a:-0}" -gt 0 ] 2>/dev/null && [ "$b" -eq 0 ]; then ok=0; echo "  $t is empty in the backup"; fi
   done
   psql_ -q -c "DROP DATABASE beta_restore_check" >/dev/null 2>&1
-  echo "restore check done for $latest (live may be ahead of the backup if players were active since)"
+  if [ "$ok" = 1 ]; then
+    echo "restore check OK for $latest (live may be ahead of the backup if players were active since)"
+  else
+    echo "restore check FAILED for $latest"; alert "backup restore check FAILED: tables missing or empty"; return 1
+  fi
 }
 
 if [ "${1:-}" = verify ]; then

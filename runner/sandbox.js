@@ -33,10 +33,10 @@ export function dockerArgs(name, mountDir) {
 
 // Runs the sandbox on a prepared job directory. On timeout the container is killed too
 // (killing only the docker CLI would leave it running).
-export async function runSandbox(mountDir, timeoutMs = 30000) {
+export async function runSandbox(mountDir, timeoutMs = 30000, args = []) {
   const name = `sandbox-${randomUUID()}`;
   try {
-    await execFileAsync("docker", dockerArgs(name, mountDir), { timeout: timeoutMs });
+    await execFileAsync("docker", [...dockerArgs(name, mountDir), ...args], { timeout: timeoutMs });
   } catch (err) {
     await execFileAsync("docker", ["kill", name]).catch(() => {});
     throw err;

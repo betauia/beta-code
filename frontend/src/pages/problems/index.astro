@@ -5,7 +5,7 @@ import "../../styles/global.css";
 import { initTasksTable, getAllTasks } from "../../lib/tasks";
 import { getCurrentUser } from "../../lib/session";
 import { hasCompetitionStarted } from "../../lib/settings";
-import { getTaskPoints } from "../../lib/leaderboard";
+import { pointsFor } from "../../lib/leaderboard";
 import Header from "../../components/Header.astro";
 
 if (!await hasCompetitionStarted()) {
@@ -17,7 +17,7 @@ const completedTasks = user?.completed_tasks || [];
 
 await initTasksTable();
 const tasks = await getAllTasks();
-const points = await getTaskPoints();
+const points = await pointsFor(user);
 ---
 
 <html lang="en">

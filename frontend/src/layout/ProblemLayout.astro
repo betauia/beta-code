@@ -6,13 +6,13 @@ import Header from "../components/Header.astro";
 import Sidebar from "../components/Sidebar.astro";
 import { initTasksTable, getAllTasks } from "../lib/tasks";
 import { getCurrentUser } from "../lib/session";
-import { getTaskPoints } from "../lib/leaderboard";
+import { pointsFor } from "../lib/leaderboard";
 
 const { activeId, title = "Problems - BETA-CODE" } = Astro.props as { activeId?: string; title?: string };
 const user = await getCurrentUser(Astro.request);
 await initTasksTable();
 const tasks = await getAllTasks();
-const points = await getTaskPoints();
+const points = await pointsFor(user);
 const completed = new Set(user?.completed_tasks ?? []);
 ---
 

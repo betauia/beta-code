@@ -5,11 +5,18 @@ set -eu
 # so a program that prints forever can't fill the host disk through the bind mount.
 ulimit -f 40960
 
-rm -f /sandbox/main /sandbox/results.json /sandbox/compile_stderr.txt /sandbox/run_stderr.txt
+rm -f /sandbox/results.json /sandbox/run_stderr.txt
 mkdir -p /sandbox/outs
 
-# Compile (uses precompiled header built into the image for faster parsing)
-if ! timeout 20s g++ /sandbox/main.cpp -std=c++20 -O2 -pipe -o /sandbox/main 2> /sandbox/compile_stderr.txt; then
+# --run-only: the worker's second run (hidden tests) reuses the program the first run compiled.
+if [ "${1:-}" != "--run-only" ]; then
+  rm -f /sandbox/main /sandbox/compile_stderr.txt
+  # Compile (uses precompiled header built into the image for faster parsing)
+  if ! timeout 20s g++ /sandbox/main.cpp -std=c++20 -O2 -pipe -o /sandbox/main 2> /sandbox/compile_stderr.txt; then
+    printf '{ "verdict": "CE" }\n' > /sandbox/results.json
+    exit 0
+  fi
+elif [ ! -x /sandbox/main ]; then
   printf '{ "verdict": "CE" }\n' > /sandbox/results.json
   exit 0
 fi

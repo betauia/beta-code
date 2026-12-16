@@ -14,6 +14,7 @@ if (!user || !user.is_admin) {
 }
 
 const rows = await recentSubmissions({ limit: 500 });
+const fmtTime = (s: number | null) => s == null ? "–" : s < 3600 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${Math.floor(s / 3600)}h ${Math.floor(s / 60) % 60}m`;
 ---
 
 <html lang="en">
@@ -48,7 +49,7 @@ const rows = await recentSubmissions({ limit: 500 });
 
         <table class="admin-table">
           <thead>
-            <tr><th>Time</th><th>Player</th><th>Task</th><th>Result</th><th>Code</th></tr>
+            <tr><th>Time</th><th>Player</th><th>Task</th><th>Result</th><th title="How long the player had this task open and visible when they submitted">Time on task</th><th>Code</th></tr>
           </thead>
           <tbody>
             {rows.map((s: any) => (
@@ -57,6 +58,7 @@ const rows = await recentSubmissions({ limit: 500 });
                 <td data-label="Player">{s.username}</td>
                 <td data-label="Task">{s.task_name ?? `#${s.problem_id}`}</td>
                 <td data-label="Result" class={s.verdict === "Accepted" ? "verdict-ok" : s.verdict ? "verdict-bad" : ""}>{s.verdict ?? "Running…"}</td>
+                <td data-label="Time on task">{fmtTime(s.active_seconds)}</td>
                 <td data-label="Code">
                   <button class="view-code-btn" data-id={s.id} data-title={`${s.username} · ${s.task_name ?? "#" + s.problem_id} · ${s.verdict ?? "running"}`}>
                     View ({s.code_length} chars)

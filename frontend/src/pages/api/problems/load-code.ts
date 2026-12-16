@@ -1,7 +1,8 @@
 export const prerender = false;
  
 import { getCurrentUser } from "../../../lib/session";
-import { initCodeSavesTable, loadUserCode } from "../../../lib/users";
+import { loadUserCode } from "../../../lib/users";
+import { migrate } from "../../../lib/migrate";
  
 export async function GET({ request }: { request: Request }) {
   const user = await getCurrentUser(request);
@@ -21,7 +22,7 @@ export async function GET({ request }: { request: Request }) {
     });
   }
  
-  await initCodeSavesTable();
+  await migrate();
   const code = await loadUserCode(user.id, problemId);
  
   return new Response(JSON.stringify({ code }), {

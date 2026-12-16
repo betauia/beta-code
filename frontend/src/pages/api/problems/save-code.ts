@@ -1,7 +1,8 @@
 export const prerender = false;
  
 import { getCurrentUser } from "../../../lib/session";
-import { initCodeSavesTable, saveUserCode } from "../../../lib/users";
+import { saveUserCode } from "../../../lib/users";
+import { migrate } from "../../../lib/migrate";
  
 export async function POST({ request }: { request: Request }) {
   const user = await getCurrentUser(request);
@@ -27,7 +28,7 @@ export async function POST({ request }: { request: Request }) {
     return new Response(JSON.stringify({ error: "Code too large" }), { status: 413, headers: { "Content-Type": "application/json" } });
   }
 
-  await initCodeSavesTable();
+  await migrate();
   await saveUserCode(user.id, problemId, code);
  
   return new Response(JSON.stringify({ ok: true }), {

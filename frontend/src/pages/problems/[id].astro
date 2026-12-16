@@ -578,6 +578,21 @@ const dataFiles = [
   document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") saveNow({ leaving: true }); });
   window.addEventListener("pagehide", () => saveNow({ leaving: true }));
 
+  // ── Time on task: ping while the page is visible (the server adds up the time, see trackTaskTime) ──
+  let tracking = true;
+  function ping(start = false) {
+    if (!tracking) return;
+    fetch("/api/problems/heartbeat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ problemId, start }),
+      keepalive: true,
+    }).then((r) => { if (r.status === 401) tracking = false; }).catch(() => {});
+  }
+  ping(true);
+  setInterval(() => { if (document.visibilityState === "visible") ping(); }, 15000);
+  document.addEventListener("visibilitychange", () => ping(document.visibilityState === "visible"));
+
   // ── Load saved code for this player (if any) ───────────────────────────
   (async () => {
     try {
@@ -620,13 +635,15 @@ const dataFiles = [
   }
 
   async function pollStatus(jobId) {
+    let wait = 400; // back off while the judge is busy: 0.4 s, 0.6 s, 0.9 s … up to 2 s between checks
     while (true) {
       const res  = await fetch(`/api/problems/status?jobId=${encodeURIComponent(jobId)}`);
       const data = await res.json();
 
       if (data.state === "waiting" || data.state === "active") {
         resultBox.textContent = "⏳ Running...";
-        await sleep(500);
+        await sleep(wait);
+        wait = Math.min(2000, wait * 1.5);
         continue;
       }
       if (data.state === "failed") {
@@ -668,14 +685,6 @@ const dataFiles = [
         }
 
         showResult(header, details);
-
-        if (verdict === "Accepted") {
-          fetch("/api/problems/complete-task", {
-            method:  "POST",
-            headers: { "Content-Type": "application/json" },
-            body:    JSON.stringify({ problemId }),
-          }).catch(() => {});
-        }
         runBtn.disabled = false;
         return;
       }
