@@ -1,6 +1,6 @@
 export const prerender = false;
 
-import { getCurrentUser } from "../../../lib/session";
+import { requireAdmin } from "../../../lib/http";
 import {
   initTasksTable,
   getAllTasks,
@@ -8,12 +8,6 @@ import {
   updateTask,
   deleteTask,
 } from "../../../lib/tasks";
-
-async function requireAdmin(request: Request) {
-  const user = await getCurrentUser(request);
-  if (!user || !user.is_admin) return null;
-  return user;
-}
 
 // GET /api/admin/tasks — list all tasks
 export async function GET({ request }: { request: Request }) {

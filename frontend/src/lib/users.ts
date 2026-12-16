@@ -16,8 +16,6 @@ export async function initUsersTable() {
   await migrate();
   await syncAdmin((await getPool()) as any);
 }
-export const initCodeSavesTable = migrate;
-export const initTaskCompletionsTable = migrate;
 
 // scrypt, stored as "scrypt$<hex hash>" (salt in its own column).
 // Legacy rows hold a bare sha256 hex and are upgraded on next successful login.
@@ -58,8 +56,8 @@ async function doSyncAdmin(pool: any) {
     );
     if (upd.rowCount === 0) {
       await pool.query(
-        `INSERT INTO users (id, username, password_hash, salt, completed_tasks, is_admin)
-         VALUES (0, $1, $2, $3, '{}', TRUE)
+        `INSERT INTO users (id, username, password_hash, salt, is_admin)
+         VALUES (0, $1, $2, $3, TRUE)
          ON CONFLICT (username) DO UPDATE SET password_hash = $2, salt = $3, is_admin = TRUE`,
         vals
       );
@@ -73,6 +71,9 @@ async function doSyncAdmin(pool: any) {
     )
   `);
 }
+
+// task_completions is the one record of solves; a user's completed_tasks is read from it.
+const SOLVED = `ARRAY(SELECT tc.task_id FROM task_completions tc WHERE tc.user_id = users.id ORDER BY tc.completed_at, tc.id) AS completed_tasks`;
 
 function rowToUser(row: any): User {
   return {
@@ -92,9 +93,9 @@ export async function createUser(username: string, password: string): Promise<Us
  
   try {
     const result = await pool.query(
-      `INSERT INTO users (username, password_hash, salt, completed_tasks)
-       VALUES ($1, $2, $3, '{}')
-       RETURNING id, username, completed_tasks, is_admin, created_at`,
+      `INSERT INTO users (username, password_hash, salt)
+       VALUES ($1, $2, $3)
+       RETURNING id, username, '{}'::text[] AS completed_tasks, is_admin, created_at`,
       [username, passwordHash, salt]
     );
     return rowToUser(result.rows[0]);
@@ -112,7 +113,7 @@ export async function createUser(username: string, password: string): Promise<Us
 export async function verifyUser(username: string, password: string): Promise<User | null> {
   const pool = await getPool() as any;
   const result = await pool.query(
-     `SELECT id, username, password_hash, salt, completed_tasks, is_admin, created_at
+     `SELECT id, username, password_hash, salt, ${SOLVED}, is_admin, created_at
      FROM users WHERE username = $1`,
     [username]
   );
@@ -137,7 +138,7 @@ export async function verifyUser(username: string, password: string): Promise<Us
 export async function getUserById(id: number): Promise<User | null> {
   const pool = await getPool() as any;
   const result = await pool.query(
-    `SELECT id, username, completed_tasks, is_admin, created_at
+    `SELECT id, username, ${SOLVED}, is_admin, created_at
      FROM users WHERE id = $1`,
     [id]
   );
@@ -153,27 +154,17 @@ export async function getUserById(id: number): Promise<User | null> {
 export async function addCompletedTask(userId: number, problemId: string): Promise<boolean> {
   const pool = await getPool() as any;
   const result = await pool.query(
-    `UPDATE users
-     SET completed_tasks = array_append(completed_tasks, $2)
-     WHERE id = $1 AND NOT ($2 = ANY(completed_tasks))
-     RETURNING id`,
+    `INSERT INTO task_completions (user_id, task_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`,
     [userId, problemId]
   );
-  const added = result.rowCount !== null && result.rowCount > 0;
-  if (added) {
-    await pool.query(
-      `INSERT INTO task_completions (user_id, task_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`,
-      [userId, problemId]
-    );
-  }
-  return added;
+  return (result.rowCount ?? 0) > 0;
 }
  
 // Get all users for leaderboard
 export async function getAllUsers(): Promise<User[]> {
   const pool = await getPool() as any;
   const result = await pool.query(
-    `SELECT id, username, completed_tasks, is_admin, created_at
+    `SELECT id, username, ${SOLVED}, is_admin, created_at
      FROM users
      ORDER BY id`
   );
@@ -195,20 +186,10 @@ export async function deleteUser(userId: number): Promise<boolean> {
 export async function removeCompletedTask(userId: number, problemId: string): Promise<boolean> {
   const pool = await getPool() as any;
   const result = await pool.query(
-    `UPDATE users
-     SET completed_tasks = array_remove(completed_tasks, $2)
-     WHERE id = $1
-     RETURNING id`,
+    `DELETE FROM task_completions WHERE user_id = $1 AND task_id = $2`,
     [userId, problemId]
   );
-  const removed = result.rowCount !== null && result.rowCount > 0;
-  if (removed) {
-    await pool.query(
-      `DELETE FROM task_completions WHERE user_id = $1 AND task_id = $2`,
-      [userId, problemId]
-    );
-  }
-  return removed;
+  return (result.rowCount ?? 0) > 0;
 }
 
 
@@ -237,7 +218,23 @@ export async function saveUserCode(userId: number, problemId: string, code: stri
     [userId, problemId, code]
   );
 }
- 
+
+// Time a player has had a task page open and visible. The page pings every 15 s while visible.
+// Each ping adds the time since the previous one, capped at 20 s, so pinging faster or from
+// several tabs can never add more than real time. start=true (page opened or tab came back)
+// only resets the clock, so time spent away is not counted.
+export async function trackTaskTime(userId: number, problemId: string, start: boolean): Promise<void> {
+  await migrate();
+  await ((await getPool()) as any).query(
+    `INSERT INTO task_time (user_id, problem_id) VALUES ($1, $2)
+     ON CONFLICT (user_id, problem_id) DO UPDATE SET
+       active_seconds = task_time.active_seconds
+         + CASE WHEN $3 THEN 0 ELSE LEAST(EXTRACT(EPOCH FROM now() - task_time.last_seen), 20)::int END,
+       last_seen = now()`,
+    [userId, problemId, start]
+  );
+}
+
 // Load a player's saved code for a specific problem
 export async function loadUserCode(userId: number, problemId: string): Promise<string | null> {
   const pool = await getPool() as any;

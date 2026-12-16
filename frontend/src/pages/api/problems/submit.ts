@@ -1,14 +1,13 @@
 export const prerender = false;
 
 import { randomUUID } from "node:crypto";
+import { json } from "../../../lib/http";
 import { hasCompetitionStarted, hasCompetitionEnded } from "../../../lib/settings";
 import { getCurrentUser } from "../../../lib/session";
 import { rateLimit, tooMany } from "../../../lib/security";
 import { initTasksTable, getTaskById } from "../../../lib/tasks";
 import { queue, recordSubmission } from "../../../lib/submissions";
 
-const json = (o: unknown, status = 200) =>
-  new Response(JSON.stringify(o), { status, headers: { "Content-Type": "application/json" } });
 
 export async function POST({ request }: { request: Request }) {
   const user = await getCurrentUser(request);

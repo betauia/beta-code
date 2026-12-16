@@ -2,12 +2,12 @@ import { describe, it, expect, afterAll, beforeAll } from "vitest";
 import { POST as signup } from "../src/pages/api/user/signup";
 import { POST as login } from "../src/pages/api/user/login";
 import { POST as changePassword } from "../src/pages/api/user/change-password";
-import { POST as completeTask } from "../src/pages/api/problems/complete-task";
+import { POST as heartbeat } from "../src/pages/api/problems/heartbeat";
 import { GET as status } from "../src/pages/api/problems/status";
 import { GET as exportCsv } from "../src/pages/api/admin/export";
 import { getCurrentUser, redis } from "../src/lib/session";
 import { getPool } from "../src/lib/db";
-import { queue, finalizeSubmission, hasAccepted } from "../src/lib/submissions";
+import { queue, finalizeSubmission, recordSubmission, recentSubmissions } from "../src/lib/submissions";
 import { initTasksTable, getAllTasks, createTask, updateTask, deleteTask, createTest, getTestsForTask, updateTest } from "../src/lib/tasks";
 import { toCsv } from "../src/lib/csv";
 import { migrate } from "../src/lib/migrate";
@@ -52,13 +52,6 @@ afterAll(async () => {
 });
 
 describe("points can only be earned by an Accepted verdict from the runner", () => {
-  it("complete-task refuses players with no accepted submission", async () => {
-    const p = await newPlayer("cheater");
-    const res = await post(completeTask, "/api/problems/complete-task", { problemId: "1" }, p.cookie);
-    expect(res.status).toBe(403);
-    expect((await getCurrentUser(asUser(p.cookie)))!.completed_tasks).toEqual([]);
-  });
-
   it("an Accepted verdict awards the task once, and only that verdict does", async () => {
     const p = await newPlayer("solver");
     const pool = (await getPool()) as any;
@@ -71,9 +64,6 @@ describe("points can only be earned by an Accepted verdict from the runner", () 
     await finalizeSubmission("job-wa", { verdict: "Accepted" }); // already finalized: can't be flipped
 
     expect((await getCurrentUser(asUser(p.cookie)))!.completed_tasks).toEqual(["2"]);
-    expect(await hasAccepted(p.id, "2")).toBe(true);
-    expect(await hasAccepted(p.id, "1")).toBe(false);
-    expect((await post(completeTask, "/api/problems/complete-task", { problemId: "2" }, p.cookie)).status).toBe(200);
   });
 
   it("a result without a verdict is ignored, so the real verdict can still arrive", async () => {
@@ -82,9 +72,8 @@ describe("points can only be earned by an Accepted verdict from the runner", () 
     await pool.query(`INSERT INTO submissions (user_id, problem_id, job_id, code) VALUES ($1, '3', 'job-race', 'x')`, [p.id]);
     await finalizeSubmission("job-race", undefined); // e.g. a stale job object read before the job finished
     await finalizeSubmission("job-race", {});
-    expect(await hasAccepted(p.id, "3")).toBe(false);
+    expect((await getCurrentUser(asUser(p.cookie)))!.completed_tasks).toEqual([]);
     await finalizeSubmission("job-race", { verdict: "Accepted" });
-    expect(await hasAccepted(p.id, "3")).toBe(true);
     expect((await getCurrentUser(asUser(p.cookie)))!.completed_tasks).toEqual(["3"]);
   });
 
@@ -176,5 +165,32 @@ describe("CSV export", () => {
     expect(text).toContain("solver"); // earned task 2 in the test above
     expect(text).not.toContain("testadmin");
     expect((await get(exportCsv, "/api/admin/export?type=bogus", admin)).status).toBe(400);
+  });
+});
+
+describe("time on task", () => {
+  it("adds real time between pings, capped, and skips time away", async () => {
+    const p = await newPlayer("timer");
+    const pool = (await getPool()) as any;
+    const beat = (start = false) => post(heartbeat, "/api/problems/heartbeat", { problemId: "1", start }, p.cookie);
+    const ago = (s: number) => pool.query(`UPDATE task_time SET last_seen = now() - $2 * interval '1 second' WHERE user_id = $1`, [p.id, s]);
+    const total = async () => (await pool.query(`SELECT active_seconds FROM task_time WHERE user_id = $1`, [p.id])).rows[0].active_seconds;
+
+    expect((await beat(true)).status).toBe(200);
+    expect(await total()).toBe(0);
+    await ago(15); await beat();
+    expect(await total()).toBe(15);
+    await ago(600); await beat();      // tab hidden without a ping: capped
+    expect(await total()).toBe(35);
+    await ago(600); await beat(true);  // came back: nothing added
+    expect(await total()).toBe(35);
+
+    // a submission keeps the time at that moment; more time on the page later does not change it
+    await recordSubmission(p.id, "1", "job-timer", "x");
+    await ago(15); await beat();
+    const sub = await pool.query(`SELECT active_seconds FROM submissions WHERE job_id = 'job-timer'`);
+    expect(sub.rows[0].active_seconds).toBe(35);
+    expect((await recentSubmissions({ userId: p.id }))[0].active_seconds).toBe(35);
+    expect((await post(heartbeat, "/api/problems/heartbeat", { problemId: "1" })).status).toBe(401);
   });
 });

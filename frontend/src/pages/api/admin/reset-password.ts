@@ -1,10 +1,9 @@
 export const prerender = false;
 
 import { getCurrentUser, deleteUserSessions } from "../../../lib/session";
+import { json } from "../../../lib/http";
 import { setPassword } from "../../../lib/users";
 
-const json = (o: unknown, status = 200) =>
-  new Response(JSON.stringify(o), { status, headers: { "Content-Type": "application/json" } });
 
 // POST /api/admin/reset-password { userId, password } — sets a new password and logs the user out everywhere
 export async function POST({ request }: { request: Request }) {

@@ -14,7 +14,6 @@ const { refreshMs = 5000 } = Astro.props;
 
 <script>
   import Chart from "chart.js/auto";
-  import "chartjs-adapter-luxon";
 
   // Module scripts can run after DOMContentLoaded has already fired: start right away in that case.
   function onReady(fn: () => void) {
@@ -60,16 +59,18 @@ const { refreshMs = 5000 } = Astro.props;
       ?? solveTimes[solveTimes.length - 1]
       ?? new Date().toISOString();
 
+    // x values are milliseconds since 1970 (a plain number axis, see the x scale below)
+    const startMs = new Date(effectiveStart).getTime();
+    const endMs = new Date(effectiveEnd).getTime();
+
     // start with an explicit point at start time (so lines begin at 0)
     const series = {};
     for (const u of playerUsernames) {
-      series[u] = [{ x: effectiveStart, y: 0 }];
+      series[u] = [{ x: startMs, y: 0 }];
     }
 
     // Solves outside the window (e.g. testing before the start) would be off-axis: pin them to its edges.
-    const startMs = new Date(effectiveStart).getTime();
-    const endMs = new Date(effectiveEnd).getTime();
-    const clampTime = (t) => new Date(Math.min(Math.max(new Date(t).getTime(), startMs), endMs)).toISOString();
+    const clampTime = (t) => Math.min(Math.max(new Date(t).getTime(), startMs), endMs);
 
     for (const c of sorted) {
       const u = c.username;
@@ -82,13 +83,20 @@ const { refreshMs = 5000 } = Astro.props;
     // Ensure each line reaches the end time (flat line to end)
     for (const u of playerUsernames) {
       const last = series[u][series[u].length - 1];
-      if (!last || last.x !== effectiveEnd) {
-        series[u].push({ x: effectiveEnd, y: last?.y ?? 0 });
+      if (!last || last.x !== endMs) {
+        series[u].push({ x: endMs, y: last?.y ?? 0 });
       }
     }
 
-    return { series, competitionStart: effectiveStart, competitionEnd: effectiveEnd, totals: total };
+    return { series, competitionStart: startMs, competitionEnd: endMs, totals: total };
   }
+
+  // Time labels for the number axis: a "round" step giving about 8 ticks, shown as local time.
+  const MIN = 60_000;
+  const STEPS = [1, 2, 5, 10, 15, 30, 60, 120, 180, 360, 720, 1440].map((m) => m * MIN);
+  const niceStep = (span) => STEPS.find((s) => span / s <= 8) ?? 1440 * MIN;
+  const timeLabel = (ms, span) => new Date(ms).toLocaleString("en-GB",
+    span > 1440 * MIN ? { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" } : { hour: "2-digit", minute: "2-digit" });
 
   const ctx = document.getElementById("scoreChart");
 
@@ -119,6 +127,7 @@ const { refreshMs = 5000 } = Astro.props;
           mode: "nearest",
           intersect: false,
           callbacks: {
+            title: (items) => (items.length ? new Date(items[0].parsed.x).toLocaleString("en-GB") : ""),
             label: (ctx) => {
               const v = ctx.parsed?.y ?? ctx.raw?.y;
               return `${ctx.dataset.label}: ${v} pts`;
@@ -133,10 +142,20 @@ const { refreshMs = 5000 } = Astro.props;
       },
       scales: {
         x: {
-          type: "time",
-          time: {
-            tooltipFormat: "yyyy-LL-dd HH:mm:ss",
-            displayFormats: { hour: "HH:mm", minute: "HH:mm" },
+          type: "linear",
+          // Chart.js spaces ticks evenly between a fixed min and max; we want round local times instead.
+          afterBuildTicks(scale) {
+            const step = niceStep(scale.max - scale.min);
+            const tz = new Date(scale.min).getTimezoneOffset() * MIN; // align to local, not UTC, hours and days
+            const ticks = [];
+            for (let t = Math.ceil((scale.min - tz) / step) * step + tz; t <= scale.max; t += step) ticks.push({ value: t });
+            scale.ticks = ticks;
+          },
+          ticks: {
+            callback(value) {
+              const { min, max } = this.chart.scales.x;
+              return timeLabel(value, max - min);
+            },
           },
           title: { display: true, text: "" },
         },

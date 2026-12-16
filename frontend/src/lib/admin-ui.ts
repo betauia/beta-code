@@ -14,6 +14,11 @@ function toastHost(): HTMLElement {
   return host;
 }
 
+// Escape text for use inside innerHTML templates.
+export function escHtml(str: unknown): string {
+  return String(str ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#039;");
+}
+
 export function showStatus(msg: string, isError = false) {
   const t = document.createElement("div");
   t.className = "toast " + (isError ? "toast-error" : "toast-success");

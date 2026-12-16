@@ -1,13 +1,8 @@
 export const prerender = false;
  
-import { getCurrentUser } from "../../../lib/session";
+import { requireAdmin } from "../../../lib/http";
 import { getCompetitionStart, setCompetitionStart, getCompetitionEnd, setCompetitionEnd, getScoringMode, setScoringMode } from "../../../lib/settings";
  
-async function requireAdmin(request: Request) {
-  const user = await getCurrentUser(request);
-  if (!user || !user.is_admin) return null;
-  return user;
-}
  
 // GET /api/admin/settings — get current settings
 export async function GET({ request }: { request: Request }) {

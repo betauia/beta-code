@@ -1,9 +1,5 @@
 export type ProblemType = "solve" | "fix";
 
-export function getProblem(id: string): Problem | undefined {
-  return problems.find(p => p.id === id);
-}
-
 export interface Problem {
   id: string;
   title: string;
@@ -13,7 +9,6 @@ export interface Problem {
   points: number;
   type: ProblemType;
   starterCode: string;
-  dataFile?: string;
 }
 
 export const problems: Problem[] = [
@@ -133,7 +128,6 @@ int main() {
     // Open "data.csv" and count the data rows (skip the header)
 }
 `,
-    dataFile: "data.csv",
   },
 
   // ==================== MEDIUM (7 tasks) ====================
@@ -238,7 +232,6 @@ int main() {
     // Open "data.csv", skip header, sum values in that column
 }
 `,
-    dataFile: "data.csv",
   },
   {
     id: "14",
@@ -257,7 +250,6 @@ int main() {
     // Open "data.json", parse each line, sum all "value" fields
 }
 `,
-    dataFile: "data.json",
   },
 
   // ==================== HARD (6 tasks) ====================
@@ -333,7 +325,6 @@ int main() {
     // Print: name average
 }
 `,
-    dataFile: "grades.csv",
   },
   {
     id: "19",
@@ -354,7 +345,6 @@ int main() {
     // Print sum of (price * qty) for all items
 }
 `,
-    dataFile: "inventory.json",
   },
   {
     id: "20",

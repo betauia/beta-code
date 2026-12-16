@@ -24,7 +24,7 @@ export async function GET({ request, url }: { request: Request; url: URL }) {
     rows = [["rank", "username", "points", "tasks_solved", "last_solved_at"], ...standings.map((s) => [s.rank, s.username, s.points, s.solved, s.lastSolvedAt])];
   } else if (type === "submissions") {
     const subs = await recentSubmissions({ limit: 100000 });
-    rows = [["id", "time", "username", "task_id", "task", "verdict"], ...subs.map((s: any) => [s.id, s.created_at, s.username, s.problem_id, s.task_name, s.verdict ?? "pending"])];
+    rows = [["id", "time", "username", "task_id", "task", "verdict", "seconds_on_task"], ...subs.map((s: any) => [s.id, s.created_at, s.username, s.problem_id, s.task_name, s.verdict ?? "pending", s.active_seconds])];
   } else {
     return new Response(JSON.stringify({ error: "type must be leaderboard or submissions" }), { status: 400 });
   }

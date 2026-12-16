@@ -2,7 +2,6 @@
 **/dist
 **/.env
 .git
-repo.git
 backup
 backup-offsite
 runner/jobs

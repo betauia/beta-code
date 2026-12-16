@@ -77,6 +77,26 @@ const MIGRATIONS: [string, string][] = [
       created_at TIMESTAMPTZ DEFAULT now()
     );
     CREATE INDEX IF NOT EXISTS tests_task_idx ON tests (task_id);`],
+  ["008_task_time", `
+    CREATE TABLE IF NOT EXISTS task_time (
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      problem_id TEXT NOT NULL,
+      active_seconds INTEGER NOT NULL DEFAULT 0,
+      first_seen TIMESTAMPTZ DEFAULT now(),
+      last_seen TIMESTAMPTZ DEFAULT now(),
+      PRIMARY KEY (user_id, problem_id)
+    );`],
+  // Time on the task page when the submission was made (copied from task_time), to spot suspiciously fast solves.
+  ["009_submission_time_on_task", `ALTER TABLE submissions ADD COLUMN IF NOT EXISTS active_seconds INTEGER;`],
+  // Solves were kept twice (users.completed_tasks and task_completions). Make task_completions the only copy:
+  // the array decided points, so it wins: add rows it has that the table lacks, drop rows it does not have.
+  ["010_single_record_of_solves", `
+    INSERT INTO task_completions (user_id, task_id, completed_at)
+      SELECT u.id, ct.task_id, now() FROM users u, unnest(u.completed_tasks) AS ct(task_id)
+      ON CONFLICT (user_id, task_id) DO NOTHING;
+    DELETE FROM task_completions tc USING users u
+      WHERE u.id = tc.user_id AND NOT (tc.task_id = ANY(COALESCE(u.completed_tasks, '{}')));
+    ALTER TABLE users DROP COLUMN completed_tasks;`],
 ];
 
 let ready: Promise<void> | null = null;
